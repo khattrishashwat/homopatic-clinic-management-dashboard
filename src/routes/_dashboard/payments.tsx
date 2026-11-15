@@ -22,11 +22,12 @@ function PaymentsPage() {
   const paymentsQuery = useQuery({
     queryKey: ["payments", statusFilter],
     queryFn: () => paymentsApi.list({ status: statusFilter === "all" ? undefined : statusFilter, limit: 50 }),
+    refetchInterval: 15000,
   });
   const payments = paymentsQuery.data?.data || [];
-  const filtered = payments.filter((payment) => (payment.customer_name || payment.patient?.name || "").toLowerCase().includes(search.toLowerCase()));
+  const filtered = payments.filter((payment) => (payment.customer_name || payment.patient?.name || (payment as any).order?.customer_name || "").toLowerCase().includes(search.toLowerCase()));
   const totalRevenue = payments.filter((payment) => payment.status === "captured").reduce((sum, payment) => sum + payment.amount, 0);
-  const pendingDues = payments.filter((payment) => payment.status === "pending").reduce((sum, payment) => sum + payment.amount, 0);
+  const pendingDues = payments.filter((payment) => payment.status === "pending" || payment.status === "created").reduce((sum, payment) => sum + payment.amount, 0);
 
   return (
     <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} className="space-y-6">
@@ -57,7 +58,7 @@ function PaymentsPage() {
                 {filtered.map((payment) => (
                   <tr key={payment._id} className="border-b transition-colors hover:bg-muted/30">
                     <td className="px-4 py-3 font-mono text-xs">{payment._id.slice(-8)}</td>
-                    <td className="px-4 py-3 font-medium">{payment.customer_name || payment.patient?.name || "-"}</td>
+                    <td className="px-4 py-3 font-medium">{payment.customer_name || payment.patient?.name || (payment as any).order?.customer_name || "-"}</td>
                     <td className="px-4 py-3 font-semibold">{formatCurrency(payment.amount)}</td>
                     <td className="px-4 py-3 text-muted-foreground">{formatDate(payment.created_at)}</td>
                     <td className="px-4 py-3"><StatusBadge status={payment.payment_method || "online"} /></td>

@@ -99,6 +99,7 @@ function OrdersPage() {
   const ordersQuery = useQuery({
     queryKey: ["orders", params],
     queryFn: () => ordersApi.list(params),
+    refetchInterval: 15000,
   });
 
   const orders = ordersQuery.data?.data || [];

@@ -67,6 +67,7 @@ function PrescriptionsPage() {
   // Pad State
   const [patientSearch, setPatientSearch] = useState("");
   const [selectedPatient, setSelectedPatient] = useState<PatientDto | null>(null);
+  const [patientAge, setPatientAge] = useState<string>("");
   const [prescriptionDate, setPrescriptionDate] = useState(
     new Date().toISOString().split("T")[0]
   );
@@ -199,7 +200,12 @@ function PrescriptionsPage() {
       // Name
       ctx.fillText(selectedPatient.name || "", 445, 250);
       // Age
-      ctx.fillText(`${getAge(selectedPatient.dob)} yrs`, 268, 287);
+      const resolvedAge = patientAge
+        ? `${patientAge} yrs`
+        : (selectedPatient.age !== undefined && selectedPatient.age !== null
+          ? `${selectedPatient.age} yrs`
+          : (selectedPatient.dob && getAge(selectedPatient.dob) !== "-" ? `${getAge(selectedPatient.dob)} yrs` : "-"));
+      ctx.fillText(resolvedAge, 268, 287);
       // Sex
       ctx.fillText(selectedPatient.gender || "-", 405, 287);
     }
@@ -348,6 +354,7 @@ function PrescriptionsPage() {
       uploadMutation.mutate({
         patientId: patientIdStr,
         prescriptionDate,
+        age: patientAge ? Number(patientAge) : (selectedPatient.age || undefined),
         imageUrl: uploadedUrl,
         image_url: uploadedUrl,
         image_s3_key: uploadedKey,
@@ -467,6 +474,7 @@ function PrescriptionsPage() {
                       value={selectedPatient ? `${selectedPatient.name} (${selectedPatient.patientId})` : patientSearch}
                       onChange={(e) => {
                         setSelectedPatient(null);
+                        setPatientAge("");
                         setPatientSearch(e.target.value);
                       }}
                       className="bg-background pr-8 font-medium"
@@ -476,6 +484,7 @@ function PrescriptionsPage() {
                         type="button"
                         onClick={() => {
                           setSelectedPatient(null);
+                          setPatientAge("");
                           setPatientSearch("");
                         }}
                         className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
@@ -495,6 +504,14 @@ function PrescriptionsPage() {
                           onClick={() => {
                             setSelectedPatient(p);
                             setPatientSearch("");
+                            if (p.age !== undefined && p.age !== null && String(p.age).trim() !== "") {
+                              setPatientAge(String(p.age));
+                            } else if (p.dob) {
+                              const calc = getAge(p.dob);
+                              setPatientAge(calc !== "-" ? calc : "");
+                            } else {
+                              setPatientAge("");
+                            }
                           }}
                         >
                           <div>
@@ -675,12 +692,20 @@ function PrescriptionsPage() {
                 {selectedPatient?.name || ""}
               </div>
 
-              {/* Age */}
+              {/* Age (Interactive & Editable directly on the pad) */}
               <div
-                className="absolute font-semibold text-gray-900 text-[13px] leading-none"
-                style={{ left: "268px", top: "274px", width: "70px" }}
+                className="absolute flex items-center font-semibold text-gray-900 text-[13px] leading-none"
+                style={{ left: "268px", top: "270px", width: "85px" }}
               >
-                {selectedPatient ? `${getAge(selectedPatient.dob)} yrs` : ""}
+                <input
+                  type="text"
+                  placeholder="---"
+                  value={patientAge}
+                  onChange={(e) => setPatientAge(e.target.value.replace(/[^0-9]/g, ""))}
+                  className="w-12 bg-transparent border-0 border-b border-transparent hover:border-blue-400 focus:border-blue-600 focus:bg-blue-50/70 outline-none font-bold text-gray-900 text-[13px] px-0.5 h-[22px] transition-colors"
+                  title="Click to edit or add patient age (years)"
+                />
+                <span className="text-[12px] text-gray-700 ml-1">yrs</span>
               </div>
 
               {/* Sex */}
@@ -854,6 +879,12 @@ Example:
               const patientName = rx.patient_snapshot?.name || rx.patient?.name || "Patient";
               const patientId = rx.patient_snapshot?.patientId || rx.patient?.patientId || "-";
               const rxNumber = rx.prescriptionNumber || `RX-${rx._id.slice(-6).toUpperCase()}`;
+              const rxAge = rx.patient_snapshot?.age !== undefined && rx.patient_snapshot?.age !== null
+                ? `${rx.patient_snapshot.age}y`
+                : (rx.patient?.age !== undefined && rx.patient?.age !== null
+                  ? `${rx.patient.age}y`
+                  : (rx.patient?.dob && getAge(rx.patient.dob) !== "-" ? `${getAge(rx.patient.dob)}y` : "-"));
+              const rxGender = rx.patient_snapshot?.gender || rx.patient?.gender || "-";
 
               return (
                 <Card
@@ -891,7 +922,13 @@ Example:
                           {rxNumber}
                         </span>
                         <h3 className="font-semibold text-foreground text-sm mt-1">{patientName}</h3>
-                        <p className="font-mono text-xs text-muted-foreground">ID: {patientId}</p>
+                        <p className="text-xs text-muted-foreground flex items-center gap-1.5 flex-wrap font-mono mt-0.5">
+                          <span>ID: {patientId}</span>
+                          <span>•</span>
+                          <span className="font-sans font-medium text-foreground">Age: {rxAge}</span>
+                          <span>•</span>
+                          <span className="font-sans">{rxGender}</span>
+                        </p>
                       </div>
                       <span className="text-xs text-muted-foreground flex items-center gap-1">
                         <Calendar className="h-3 w-3" />
@@ -964,7 +1001,13 @@ Example:
               {previewRx?.prescriptionNumber || "Prescription"} — {previewRx?.patient_snapshot?.name || previewRx?.patient?.name}
             </DialogTitle>
             <DialogDescription>
-              Patient ID: {previewRx?.patient_snapshot?.patientId || previewRx?.patient?.patientId} · Date: {formatDate(previewRx?.prescription_date || previewRx?.created_at)}
+              Patient ID: {previewRx?.patient_snapshot?.patientId || previewRx?.patient?.patientId || "-"} · Age: {
+                previewRx?.patient_snapshot?.age !== undefined && previewRx?.patient_snapshot?.age !== null
+                  ? `${previewRx.patient_snapshot.age} yrs`
+                  : (previewRx?.patient?.age !== undefined && previewRx?.patient?.age !== null
+                    ? `${previewRx.patient.age} yrs`
+                    : (previewRx?.patient?.dob && getAge(previewRx.patient.dob) !== "-" ? `${getAge(previewRx.patient.dob)} yrs` : "-"))
+              } · Gender: {previewRx?.patient_snapshot?.gender || previewRx?.patient?.gender || "-"} · Date: {formatDate(previewRx?.prescription_date || previewRx?.created_at)}
             </DialogDescription>
           </DialogHeader>
 

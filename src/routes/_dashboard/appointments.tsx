@@ -73,6 +73,7 @@ function AppointmentsPage() {
   const appointmentsQuery = useQuery({
     queryKey: ["appointments", params],
     queryFn: () => appointmentsApi.list(params),
+    refetchInterval: 15000,
   });
 
   const appointments = appointmentsQuery.data?.data || [];
