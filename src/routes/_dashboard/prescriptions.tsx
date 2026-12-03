@@ -1,12 +1,11 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { FormEvent, useEffect, useRef, useState } from "react";
+import { type PointerEvent as ReactPointerEvent, useCallback, useEffect, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import { toast } from "sonner";
 import {
   AlertTriangle,
   Calendar,
-  Check,
   Download,
   Eraser,
   Eye,
@@ -15,10 +14,13 @@ import {
   PenTool,
   Plus,
   Printer,
+  Redo2,
   RotateCcw,
   Search,
+  ShieldCheck,
   Trash2,
   Type,
+  Undo2,
   UploadCloud,
   User,
   X,
@@ -31,10 +33,26 @@ import {
   patientsApi,
   prescriptionsApi,
   mediaApi,
+  type MediaUploadResult,
   type PatientDto,
   type PrescriptionDto,
 } from "@/services/adminApi";
 import { formatDate, getAge } from "@/lib/format";
+import {
+  PAD_LOGICAL_HEIGHT,
+  PAD_LOGICAL_WIDTH,
+  DEFAULT_BASE_STROKE_WIDTH,
+  type CanvasStroke,
+  type PalmRejectionMode,
+  computePadDisplayScale,
+  configureHiDpiCanvas,
+  extractSamplesFromPointerEvent,
+  finishIncrementalStroke,
+  getPadPointFromClient,
+  redrawAllStrokes,
+  renderIncrementalStrokePoints,
+  shouldAcceptPointerDown,
+} from "@/lib/prescription-canvas";
 import { getAssetUrl } from "@/utils/httpsclient";
 
 export const Route = createFileRoute("/_dashboard/prescriptions")({
@@ -92,8 +110,19 @@ function PrescriptionsPage() {
   // Drawing Canvas State (Pen Mode)
   const [drawingMode, setDrawingMode] = useState<"type" | "pen">("type");
   const [penColor, setPenColor] = useState<string>("#1e3a8a"); // Default Navy Blue ink
-  const [isDrawing, setIsDrawing] = useState(false);
+  const [palmRejectionMode, setPalmRejectionMode] = useState<PalmRejectionMode>("smart");
+  const [strokeCounts, setStrokeCounts] = useState({ undo: 0, redo: 0 });
+  const [padScale, setPadScale] = useState(1);
+
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const padContainerRef = useRef<HTMLDivElement | null>(null);
+  const isDrawingRef = useRef(false);
+  const activePointerIdRef = useRef<number | null>(null);
+  const activeStrokeRef = useRef<CanvasStroke | null>(null);
+  const lastPenTimestampRef = useRef<number>(0);
+  const strokesRef = useRef<CanvasStroke[]>([]);
+  const redoStackRef = useRef<CanvasStroke[]>([]);
+  const lastDprRef = useRef<number>(1);
 
   // Queries
   const prescriptionsQuery = useQuery({
@@ -108,56 +137,292 @@ function PrescriptionsPage() {
   });
   const availablePatients = patientsQuery.data?.data || [];
 
-  // Canvas Drawing Handlers
-  const startDrawing = (e: React.MouseEvent<HTMLCanvasElement> | React.TouchEvent<HTMLCanvasElement>) => {
+  const syncStrokeCounts = useCallback(() => {
+    setStrokeCounts({
+      undo: strokesRef.current.length,
+      redo: redoStackRef.current.length,
+    });
+  }, []);
+
+  const syncCanvasResolutionAndRedraw = useCallback(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const { ctx, dpr } = configureHiDpiCanvas(canvas);
+    lastDprRef.current = dpr;
+    if (ctx) {
+      redrawAllStrokes(ctx, strokesRef.current);
+    }
+  }, []);
+
+  // Configure HiDPI canvas and restore strokes when entering pad view or when DPR changes (zoom / monitor switch)
+  useEffect(() => {
+    if (activeView !== "pad") return;
+    syncCanvasResolutionAndRedraw();
+
+    const handleDprOrResize = () => {
+      const currentDpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
+      if (Math.abs(currentDpr - lastDprRef.current) > 0.01) {
+        syncCanvasResolutionAndRedraw();
+      }
+    };
+
+    window.addEventListener("resize", handleDprOrResize);
+    return () => {
+      window.removeEventListener("resize", handleDprOrResize);
+    };
+  }, [activeView, syncCanvasResolutionAndRedraw]);
+
+  // Responsive fit-to-width scaling for narrow portrait tablets without clipping
+  useEffect(() => {
+    if (activeView !== "pad") return;
+    const container = padContainerRef.current;
+    if (!container) return;
+
+    const updateScale = () => {
+      setPadScale(computePadDisplayScale(container.clientWidth));
+    };
+
+    updateScale();
+
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      updateScale();
+    });
+    observer.observe(container);
+    return () => {
+      observer.disconnect();
+    };
+  }, [activeView]);
+
+  // Prevent iOS/Android Safari touch callout / bounce while drawing on canvas
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || activeView !== "pad") return;
+
+    const preventTouchDefault = (ev: TouchEvent) => {
+      if (drawingMode === "pen") {
+        ev.preventDefault();
+      }
+    };
+
+    canvas.addEventListener("touchstart", preventTouchDefault, { passive: false });
+    canvas.addEventListener("touchmove", preventTouchDefault, { passive: false });
+    return () => {
+      canvas.removeEventListener("touchstart", preventTouchDefault);
+      canvas.removeEventListener("touchmove", preventTouchDefault);
+      isDrawingRef.current = false;
+      activePointerIdRef.current = null;
+      activeStrokeRef.current = null;
+    };
+  }, [activeView, drawingMode]);
+
+  // Canvas Pointer Events Handlers (Unified Stylus / Touch / Mouse)
+  const handlePointerDown = (e: ReactPointerEvent<HTMLCanvasElement>) => {
     if (drawingMode !== "pen") return;
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const rect = canvas.getBoundingClientRect();
-    const ctx = canvas.getContext("2d");
+
+    const now = Date.now();
+    if (e.pointerType === "pen") {
+      lastPenTimestampRef.current = now;
+    }
+
+    const accepted = shouldAcceptPointerDown({
+      pointerType: e.pointerType,
+      isPrimary: e.isPrimary,
+      button: e.button,
+      activePointerId: activePointerIdRef.current,
+      palmRejectionMode,
+      lastPenTimestamp: lastPenTimestampRef.current,
+      now,
+      width: e.width,
+      height: e.height,
+    });
+    if (!accepted) return;
+
+    e.preventDefault();
+
+    try {
+      canvas.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore if pointer capture is unavailable in synthetic environments
+    }
+
+    const currentDpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
+    let ctx = canvas.getContext("2d");
+    if (!ctx || Math.abs(currentDpr - lastDprRef.current) > 0.01) {
+      const configured = configureHiDpiCanvas(canvas, currentDpr);
+      ctx = configured.ctx;
+      lastDprRef.current = configured.dpr;
+      if (ctx) {
+        redrawAllStrokes(ctx, strokesRef.current);
+      }
+    } else {
+      ctx.setTransform(lastDprRef.current, 0, 0, lastDprRef.current, 0, 0);
+    }
     if (!ctx) return;
 
-    setIsDrawing(true);
-    const clientX = "touches" in e ? e.touches[0].clientX : e.clientX;
-    const clientY = "touches" in e ? e.touches[0].clientY : e.clientY;
-    const scaleX = canvas.width / rect.width;
-    const scaleY = canvas.height / rect.height;
+    const rect = canvas.getBoundingClientRect();
+    const startPoint = getPadPointFromClient(e.clientX, e.clientY, rect, e.pressure, e.pointerType);
 
-    ctx.beginPath();
-    ctx.moveTo((clientX - rect.left) * scaleX, (clientY - rect.top) * scaleY);
-    ctx.lineCap = "round";
-    ctx.lineJoin = "round";
-    ctx.strokeStyle = penColor;
-    ctx.lineWidth = 2.5;
+    const newStroke: CanvasStroke = {
+      color: penColor,
+      baseWidth: DEFAULT_BASE_STROKE_WIDTH,
+      pointerType: e.pointerType,
+      points: [startPoint],
+    };
+
+    activePointerIdRef.current = e.pointerId;
+    activeStrokeRef.current = newStroke;
+    isDrawingRef.current = true;
+
+    renderIncrementalStrokePoints(ctx, newStroke, 0);
   };
 
-  const draw = (e: React.MouseEvent<HTMLCanvasElement> | React.TouchEvent<HTMLCanvasElement>) => {
-    if (!isDrawing || drawingMode !== "pen") return;
+  const handlePointerMove = (e: ReactPointerEvent<HTMLCanvasElement>) => {
+    if (!isDrawingRef.current || drawingMode !== "pen") return;
+    if (activePointerIdRef.current !== e.pointerId) return;
     const canvas = canvasRef.current;
-    if (!canvas) return;
-    const rect = canvas.getBoundingClientRect();
+    const activeStroke = activeStrokeRef.current;
+    if (!canvas || !activeStroke) return;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
-    const clientX = "touches" in e ? e.touches[0].clientX : e.clientX;
-    const clientY = "touches" in e ? e.touches[0].clientY : e.clientY;
-    const scaleX = canvas.width / rect.width;
-    const scaleY = canvas.height / rect.height;
+    if (e.pointerType === "pen") {
+      lastPenTimestampRef.current = Date.now();
+    }
 
-    ctx.lineTo((clientX - rect.left) * scaleX, (clientY - rect.top) * scaleY);
-    ctx.stroke();
+    e.preventDefault();
+
+    const rect = canvas.getBoundingClientRect();
+    const samples = extractSamplesFromPointerEvent(e.nativeEvent);
+    const prevLen = activeStroke.points.length;
+
+    for (const sample of samples) {
+      const nextPoint = getPadPointFromClient(
+        sample.clientX,
+        sample.clientY,
+        rect,
+        sample.pressure,
+        e.pointerType,
+      );
+      const lastPoint = activeStroke.points[activeStroke.points.length - 1];
+      const dx = nextPoint.x - lastPoint.x;
+      const dy = nextPoint.y - lastPoint.y;
+      const distSq = dx * dx + dy * dy;
+      const pressureChanged = Math.abs(nextPoint.pressure - lastPoint.pressure) >= 0.08;
+      if (distSq >= 0.12 || pressureChanged) {
+        activeStroke.points.push(nextPoint);
+      }
+    }
+
+    if (activeStroke.points.length > prevLen) {
+      ctx.setTransform(lastDprRef.current, 0, 0, lastDprRef.current, 0, 0);
+      renderIncrementalStrokePoints(ctx, activeStroke, prevLen);
+    }
   };
 
-  const stopDrawing = () => {
-    setIsDrawing(false);
+  const finalizeActiveStroke = (
+    e?: ReactPointerEvent<HTMLCanvasElement>,
+    options?: { isCancel?: boolean },
+  ) => {
+    if (!isDrawingRef.current) return;
+    if (e && activePointerIdRef.current !== null && activePointerIdRef.current !== e.pointerId) {
+      return;
+    }
+
+    const canvas = canvasRef.current;
+    const pointerId = activePointerIdRef.current;
+    const activeStroke = activeStrokeRef.current;
+
+    if (canvas && pointerId !== null) {
+      try {
+        if (canvas.hasPointerCapture?.(pointerId)) {
+          canvas.releasePointerCapture(pointerId);
+        }
+      } catch {
+        // Ignore if capture was already released
+      }
+    }
+
+    isDrawingRef.current = false;
+    activePointerIdRef.current = null;
+    activeStrokeRef.current = null;
+
+    if (!activeStroke || activeStroke.points.length === 0) return;
+
+    const ctx = canvas?.getContext("2d");
+    if (options?.isCancel && activeStroke.points.length <= 1) {
+      if (ctx) {
+        redrawAllStrokes(ctx, strokesRef.current);
+      }
+      return;
+    }
+
+    if (ctx) {
+      ctx.setTransform(lastDprRef.current, 0, 0, lastDprRef.current, 0, 0);
+      finishIncrementalStroke(ctx, activeStroke);
+    }
+
+    strokesRef.current.push(activeStroke);
+    redoStackRef.current = [];
+    syncStrokeCounts();
+  };
+
+  const handlePointerLeave = (e: ReactPointerEvent<HTMLCanvasElement>) => {
+    const canvas = canvasRef.current;
+    if (canvas && canvas.hasPointerCapture?.(e.pointerId)) {
+      return;
+    }
+    finalizeActiveStroke(e);
+  };
+
+  const handleUndoStroke = () => {
+    const canvas = canvasRef.current;
+    if (!canvas || strokesRef.current.length === 0) return;
+    const popped = strokesRef.current.pop();
+    if (popped) {
+      redoStackRef.current.push(popped);
+    }
+    const ctx = canvas.getContext("2d");
+    if (ctx) {
+      ctx.setTransform(lastDprRef.current, 0, 0, lastDprRef.current, 0, 0);
+      redrawAllStrokes(ctx, strokesRef.current);
+    }
+    syncStrokeCounts();
+  };
+
+  const handleRedoStroke = () => {
+    const canvas = canvasRef.current;
+    if (!canvas || redoStackRef.current.length === 0) return;
+    const restored = redoStackRef.current.pop();
+    if (restored) {
+      strokesRef.current.push(restored);
+    }
+    const ctx = canvas.getContext("2d");
+    if (ctx) {
+      ctx.setTransform(lastDprRef.current, 0, 0, lastDprRef.current, 0, 0);
+      redrawAllStrokes(ctx, strokesRef.current);
+    }
+    syncStrokeCounts();
   };
 
   const clearCanvasStrokes = () => {
+    isDrawingRef.current = false;
+    activePointerIdRef.current = null;
+    activeStrokeRef.current = null;
+    strokesRef.current = [];
+    redoStackRef.current = [];
+    syncStrokeCounts();
+
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.restore();
   };
 
   // Generate Composite Canvas (Template + Text + Drawing)
@@ -184,9 +449,10 @@ function PrescriptionsPage() {
     });
 
     try {
-      ctx.drawImage(templateImg, 0, 0, 791, 1024);
-    } catch (err: any) {
-      throw new Error(`Failed to draw prescription template onto canvas: ${err?.message || err}`);
+      ctx.drawImage(templateImg, 0, 0, PAD_LOGICAL_WIDTH, PAD_LOGICAL_HEIGHT);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new Error(`Failed to draw prescription template onto canvas: ${msg}`);
     }
 
     // 2. Set Text Styles
@@ -265,12 +531,13 @@ function PrescriptionsPage() {
 
   // Upload Mutation
   const uploadMutation = useMutation({
-    mutationFn: async (payload: any) => prescriptionsApi.create(payload),
-    onSuccess: (res: any) => {
+    mutationFn: async (payload: Record<string, unknown>) =>
+      prescriptionsApi.create(payload),
+    onSuccess: (res: PrescriptionDto & { data?: PrescriptionDto }) => {
       setIsUploading(false);
       const rxNo = res?.prescriptionNumber || res?.data?.prescriptionNumber || "";
       toast.success(
-        `Prescription uploaded & saved successfully! ${rxNo ? `(${rxNo})` : ""}`
+        `Prescription uploaded & saved successfully! ${rxNo ? `(${rxNo})` : ""}`,
       );
       queryClient.invalidateQueries({ queryKey: ["prescriptions"] });
       // Clear pad
@@ -280,10 +547,11 @@ function PrescriptionsPage() {
       clearCanvasStrokes();
       setActiveView("history");
     },
-    onError: (err: any) => {
+    onError: (err: unknown) => {
       setIsUploading(false);
+      const errObj = err as { response?: { data?: { message?: string } }; message?: string };
       toast.error(
-        err?.response?.data?.message || err?.message || "Failed to upload prescription"
+        errObj?.response?.data?.message || errObj?.message || "Failed to upload prescription",
       );
     },
   });
@@ -312,7 +580,7 @@ function PrescriptionsPage() {
 
       // 1. Convert canvas to JPEG blob
       const blob = await new Promise<Blob | null>((resolve) =>
-        exportCanvas.toBlob((b) => resolve(b), "image/jpeg", 0.92)
+        exportCanvas.toBlob((b) => resolve(b), "image/jpeg", 0.92),
       );
 
       if (!blob) {
@@ -327,24 +595,24 @@ function PrescriptionsPage() {
       formData.append("recordId", patientIdStr);
       formData.append("category", "pad");
 
-      const mediaRes = await mediaApi.upload(formData);
+      const mediaRes = (await mediaApi.upload(formData)) as MediaUploadResult & {
+        data?: Partial<MediaUploadResult>;
+      };
 
       // Extract URL and S3 key from /admin/media/upload response
       const uploadedUrl =
-        (mediaRes as any)?.url ||
-        (mediaRes as any)?.data?.url ||
-        (mediaRes as any)?.canonicalUrl ||
-        (mediaRes as any)?.data?.canonicalUrl;
+        mediaRes?.url ||
+        mediaRes?.data?.url ||
+        mediaRes?.canonicalUrl ||
+        mediaRes?.data?.canonicalUrl;
 
       const uploadedKey =
-        (mediaRes as any)?.key ||
-        (mediaRes as any)?.s3Key ||
-        (mediaRes as any)?.data?.key ||
-        (mediaRes as any)?.data?.s3Key;
+        mediaRes?.key ||
+        mediaRes?.s3Key ||
+        mediaRes?.data?.key ||
+        mediaRes?.data?.s3Key;
 
-      const uploadedBucket =
-        (mediaRes as any)?.bucket ||
-        (mediaRes as any)?.data?.bucket;
+      const uploadedBucket = mediaRes?.bucket || mediaRes?.data?.bucket;
 
       if (!uploadedUrl && !uploadedKey) {
         throw new Error("Image upload did not return a valid URL or key.");
@@ -354,7 +622,7 @@ function PrescriptionsPage() {
       uploadMutation.mutate({
         patientId: patientIdStr,
         prescriptionDate,
-        age: patientAge ? Number(patientAge) : (selectedPatient.age || undefined),
+        age: patientAge ? Number(patientAge) : selectedPatient.age || undefined,
         imageUrl: uploadedUrl,
         image_url: uploadedUrl,
         image_s3_key: uploadedKey,
@@ -373,10 +641,15 @@ function PrescriptionsPage() {
         },
         notes: rxText,
       });
-    } catch (err: any) {
+    } catch (err: unknown) {
       setIsUploading(false);
       console.error("Prescription upload error:", err);
-      toast.error(err?.response?.data?.message || err?.message || "Failed to upload prescription image");
+      const errObj = err as { response?: { data?: { message?: string } }; message?: string };
+      toast.error(
+        errObj?.response?.data?.message ||
+          errObj?.message ||
+          "Failed to upload prescription image",
+      );
     }
   };
 
@@ -389,8 +662,9 @@ function PrescriptionsPage() {
       a.download = `Prescription_${pId}_${prescriptionDate}.jpg`;
       a.click();
       toast.success("Prescription image downloaded!");
-    } catch (err: any) {
-      toast.error("Download failed: " + err.message);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      toast.error("Download failed: " + msg);
     }
   };
 
@@ -409,12 +683,18 @@ function PrescriptionsPage() {
           #print-area, #print-area * {
             visibility: visible !important;
           }
+          .print-pad-wrapper {
+            width: 791px !important;
+            height: 1024px !important;
+            margin: 0 !important;
+          }
           #print-area {
             position: absolute !important;
             left: 0 !important;
             top: 0 !important;
             width: 791px !important;
             height: 1024px !important;
+            transform: none !important;
             margin: 0 !important;
             padding: 0 !important;
             background: white !important;
@@ -584,7 +864,7 @@ function PrescriptionsPage() {
                   </div>
 
                   {drawingMode === "pen" && (
-                    <div className="flex items-center gap-1.5 ml-2">
+                    <div className="flex flex-wrap items-center gap-1.5 ml-2">
                       <span className="text-[11px] text-muted-foreground">Ink:</span>
                       {["#1e3a8a", "#000000", "#b91c1c"].map((color) => (
                         <button
@@ -592,17 +872,66 @@ function PrescriptionsPage() {
                           type="button"
                           onClick={() => setPenColor(color)}
                           style={{ backgroundColor: color }}
+                          aria-label={`Select ink color ${color}`}
                           className={`h-5 w-5 rounded-full border-2 ${
                             penColor === color ? "border-primary ring-2 ring-primary/30" : "border-white"
                           }`}
                         />
                       ))}
+
+                      <div className="inline-flex rounded-md border bg-background p-0.5 ml-1" title="Palm rejection mode">
+                        {(
+                          [
+                            { id: "smart", label: "Auto Palm Reject" },
+                            { id: "pen-only", label: "Pen Only" },
+                            { id: "off", label: "Touch + Pen" },
+                          ] as const
+                        ).map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => setPalmRejectionMode(opt.id)}
+                            className={`flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium transition-colors ${
+                              palmRejectionMode === opt.id
+                                ? "bg-primary/15 text-primary"
+                                : "text-muted-foreground hover:text-foreground"
+                            }`}
+                          >
+                            {opt.id !== "off" && <ShieldCheck className="h-3 w-3" />}
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={handleUndoStroke}
+                        disabled={strokeCounts.undo === 0}
+                        className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
+                        title="Undo last stroke"
+                      >
+                        <Undo2 className="mr-1 h-3 w-3" /> Undo
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={handleRedoStroke}
+                        disabled={strokeCounts.redo === 0}
+                        className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
+                        title="Redo stroke"
+                      >
+                        <Redo2 className="mr-1 h-3 w-3" /> Redo
+                      </Button>
                       <Button
                         type="button"
                         variant="ghost"
                         size="sm"
                         onClick={clearCanvasStrokes}
-                        className="h-7 text-xs text-muted-foreground hover:text-destructive"
+                        disabled={strokeCounts.undo === 0}
+                        className="h-7 px-2 text-xs text-muted-foreground hover:text-destructive"
                       >
                         <Eraser className="mr-1 h-3 w-3" /> Clear Ink
                       </Button>
@@ -627,20 +956,31 @@ function PrescriptionsPage() {
           </Card>
 
           {/* THE DIGITAL PRESCRIPTION PAD CONTAINER */}
-          <div className="flex justify-center overflow-x-auto py-2">
+          <div ref={padContainerRef} className="w-full py-2">
             <div
-              id="print-area"
-              className="relative bg-white text-gray-900 shadow-2xl rounded-sm border border-gray-300 select-text"
+              className="mx-auto print-pad-wrapper"
               style={{
-                width: "791px",
-                height: "1024px",
-                minWidth: "791px",
-                minHeight: "1024px",
-                backgroundImage: `url("${import.meta.env.BASE_URL}prescription_template.jpg")`,
-                backgroundSize: "791px 1024px",
-                backgroundRepeat: "no-repeat",
+                width: `${Math.round(PAD_LOGICAL_WIDTH * padScale)}px`,
+                height: `${Math.round(PAD_LOGICAL_HEIGHT * padScale)}px`,
               }}
             >
+              <div
+                id="print-area"
+                className={`relative bg-white text-gray-900 shadow-2xl rounded-sm border border-gray-300 ${
+                  drawingMode === "pen" ? "select-none" : "select-text"
+                }`}
+                style={{
+                  width: `${PAD_LOGICAL_WIDTH}px`,
+                  height: `${PAD_LOGICAL_HEIGHT}px`,
+                  minWidth: `${PAD_LOGICAL_WIDTH}px`,
+                  minHeight: `${PAD_LOGICAL_HEIGHT}px`,
+                  transform: padScale < 1 ? `scale(${padScale})` : undefined,
+                  transformOrigin: "top left",
+                  backgroundImage: `url("${import.meta.env.BASE_URL}prescription_template.jpg")`,
+                  backgroundSize: `${PAD_LOGICAL_WIDTH}px ${PAD_LOGICAL_HEIGHT}px`,
+                  backgroundRepeat: "no-repeat",
+                }}
+              >
               {templateError && (
                 <div className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-red-50/95 border-2 border-dashed border-destructive/50 rounded-sm p-6 text-center">
                   <div className="rounded-full bg-destructive/10 p-3 mb-3">
@@ -829,21 +1169,29 @@ Example:
               {/* 4. TRANSPARENT HANDWRITING CANVAS LAYER */}
               <canvas
                 ref={canvasRef}
-                width={791}
-                height={1024}
-                onMouseDown={startDrawing}
-                onMouseMove={draw}
-                onMouseUp={stopDrawing}
-                onMouseLeave={stopDrawing}
-                onTouchStart={startDrawing}
-                onTouchMove={draw}
-                onTouchEnd={stopDrawing}
-                className={`absolute inset-0 ${
+                width={PAD_LOGICAL_WIDTH}
+                height={PAD_LOGICAL_HEIGHT}
+                onPointerDown={handlePointerDown}
+                onPointerMove={handlePointerMove}
+                onPointerUp={(e) => finalizeActiveStroke(e)}
+                onPointerCancel={(e) => finalizeActiveStroke(e, { isCancel: true })}
+                onLostPointerCapture={(e) => finalizeActiveStroke(e)}
+                onPointerLeave={handlePointerLeave}
+                onContextMenu={(e) => {
+                  if (drawingMode === "pen") e.preventDefault();
+                }}
+                style={{
+                  width: "100%",
+                  height: "100%",
+                  touchAction: drawingMode === "pen" ? "none" : "auto",
+                }}
+                className={`absolute inset-0 w-full h-full ${
                   drawingMode === "pen"
-                    ? "cursor-crosshair pointer-events-auto"
+                    ? "cursor-crosshair pointer-events-auto touch-none select-none"
                     : "pointer-events-none"
                 }`}
               />
+            </div>
             </div>
           </div>
         </div>
