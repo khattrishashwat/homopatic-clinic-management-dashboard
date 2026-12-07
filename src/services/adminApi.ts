@@ -70,7 +70,7 @@ export interface AppointmentDto {
   deliveryCharge?: number;
   totalAmount?: number;
   amount?: number;
-  payment_status?: "pending" | "paid" | "failed";
+  payment_status?: "pending" | "paid" | "failed" | "refunded";
   paymentMethod?: "online" | "offline" | string;
   concern?: string;
   customConcern?: string;
@@ -483,6 +483,8 @@ export const appointmentsApi = {
   list: async (params?: ListParams) => unwrapList<AppointmentDto>(await httpClient.get("/admin/appointments", { params })),
   updateStatus: async (id: string, status: string) =>
     (await httpClient.patch<AppointmentDto>(`/admin/appointments/${id}/status`, { status })).data,
+  cancel: async (id: string, reason?: string) =>
+    (await httpClient.patch<AppointmentDto>(`/admin/appointments/${id}/cancel`, { reason })).data,
   complete: async (id: string) => (await httpClient.patch<AppointmentDto>(`/admin/appointments/${id}/complete`)).data,
   missed: async (id: string) => (await httpClient.patch<AppointmentDto>(`/admin/appointments/${id}/missed`)).data,
   delete: async (id: string) => (await httpClient.delete<{ success: boolean; message: string }>(`/admin/appointments/${id}`)).data,

@@ -3,10 +3,11 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { motion } from "framer-motion";
 import { toast } from "sonner";
-import { Check, Clock, Eye, Search, X, MapPin, CreditCard, Trash2, AlertTriangle, Calendar, RotateCcw, Download } from "lucide-react";
+import { Check, Clock, Eye, Search, X, XCircle, MapPin, CreditCard, Trash2, AlertTriangle, Calendar, RotateCcw, Download } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { StatusBadge } from "@/components/clinic/StatusBadge";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { appointmentsApi, type AppointmentDto } from "@/services/adminApi";
@@ -17,7 +18,7 @@ export const Route = createFileRoute("/_dashboard/appointments")({
   component: AppointmentsPage,
 });
 
-const statusFilters = ["all", "pending", "confirmed", "completed", "missed", "rejected"] as const;
+const statusFilters = ["all", "pending", "confirmed", "completed", "missed", "cancelled", "rejected"] as const;
 const modeFilters = ["all", "online", "offline"] as const;
 const planFilters = [
   { id: "all", label: "All Plans" },
@@ -35,6 +36,8 @@ function AppointmentsPage() {
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
   const [selectedApt, setSelectedApt] = useState<AppointmentDto | null>(null);
+  const [aptToCancel, setAptToCancel] = useState<AppointmentDto | null>(null);
+  const [cancelReason, setCancelReason] = useState("");
   const [aptToDelete, setAptToDelete] = useState<AppointmentDto | null>(null);
   const [isExporting, setIsExporting] = useState(false);
 
@@ -111,6 +114,21 @@ function AppointmentsPage() {
     },
     onError: (err: any) => {
       toast.error(err?.message || "Failed to update status");
+    },
+  });
+
+  const cancelMutation = useMutation({
+    mutationFn: ({ id, reason }: { id: string; reason?: string }) => appointmentsApi.cancel(id, reason),
+    onSuccess: () => {
+      toast.success("Appointment cancelled and slot released");
+      setAptToCancel(null);
+      setCancelReason("");
+      setSelectedApt(null);
+      queryClient.invalidateQueries({ queryKey: ["appointments"] });
+      queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+    },
+    onError: (err: any) => {
+      toast.error(err?.message || "Failed to cancel appointment");
     },
   });
 
@@ -393,6 +411,21 @@ function AppointmentsPage() {
                               </Button>
                             </>
                           )}
+                          {(appointment.status === "pending" || appointment.status === "confirmed") && (
+                            <Button
+                              size="icon"
+                              variant="ghost"
+                              className="h-7 w-7 text-amber-600 hover:text-amber-700 hover:bg-amber-50"
+                              disabled={cancelMutation.isPending}
+                              title="Cancel Appointment"
+                              onClick={() => {
+                                setCancelReason("");
+                                setAptToCancel(appointment);
+                              }}
+                            >
+                              <XCircle className="h-3.5 w-3.5" />
+                            </Button>
+                          )}
                           <Button
                             size="icon"
                             variant="ghost"
@@ -533,6 +566,17 @@ function AppointmentsPage() {
                       <Button size="sm" variant="destructive" onClick={() => updateStatus(selectedApt._id, "rejected")}>
                         <X className="mr-1 h-3.5 w-3.5" /> Reject
                       </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="text-amber-700 border-amber-300 hover:bg-amber-50"
+                        onClick={() => {
+                          setCancelReason("");
+                          setAptToCancel(selectedApt);
+                        }}
+                      >
+                        <XCircle className="mr-1 h-3.5 w-3.5" /> Cancel Appointment
+                      </Button>
                     </>
                   )}
                   {selectedApt.status === "confirmed" && (
@@ -547,12 +591,83 @@ function AppointmentsPage() {
                       <Button size="sm" variant="outline" onClick={() => updateStatus(selectedApt._id, "missed")}>
                         <Clock className="mr-1 h-3.5 w-3.5" /> Mark Missed
                       </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="text-amber-700 border-amber-300 hover:bg-amber-50"
+                        onClick={() => {
+                          setCancelReason("");
+                          setAptToCancel(selectedApt);
+                        }}
+                      >
+                        <XCircle className="mr-1 h-3.5 w-3.5" /> Cancel Appointment
+                      </Button>
                     </>
                   )}
                 </div>
               </div>
             </div>
           )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Confirmation Dialog for Cancel Appointment */}
+      <Dialog open={!!aptToCancel} onOpenChange={() => !cancelMutation.isPending && setAptToCancel(null)}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle className="text-amber-700 flex items-center gap-2">
+              <XCircle className="h-5 w-5" />
+              Cancel Appointment
+            </DialogTitle>
+            <DialogDescription>
+              This will mark the appointment as cancelled, release the reserved time slot, and send customer cancellation notifications.
+            </DialogDescription>
+          </DialogHeader>
+          {aptToCancel && (
+            <div className="space-y-3 py-2 text-sm">
+              <div className="rounded-lg bg-muted/60 p-3 space-y-1.5 border border-border">
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Patient:</span>
+                  <span className="font-semibold">{aptToCancel.patientName}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Payment Status:</span>
+                  <StatusBadge status={aptToCancel.payment_status || "pending"} />
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Date:</span>
+                  <span>{formatDate(aptToCancel.appointmentDate || aptToCancel.slot?.startTime || aptToCancel.createdAt)}</span>
+                </div>
+              </div>
+              <div>
+                <label className="text-xs font-medium text-muted-foreground block mb-1">
+                  Cancellation Reason (optional)
+                </label>
+                <Textarea
+                  rows={2}
+                  placeholder="e.g., Patient requested cancellation or doctor unavailable"
+                  value={cancelReason}
+                  onChange={(e) => setCancelReason(e.target.value)}
+                />
+              </div>
+            </div>
+          )}
+          <DialogFooter className="flex gap-2 sm:justify-end">
+            <Button
+              variant="outline"
+              disabled={cancelMutation.isPending}
+              onClick={() => setAptToCancel(null)}
+            >
+              Keep Appointment
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={cancelMutation.isPending}
+              onClick={() => aptToCancel && cancelMutation.mutate({ id: aptToCancel._id, reason: cancelReason.trim() || undefined })}
+            >
+              {cancelMutation.isPending ? "Cancelling..." : "Confirm Cancel"}
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
 
