@@ -17,7 +17,7 @@ const getVariant = (status: string): StatusVariant => {
     pending: "warning", packed: "warning", processing: "warning", rescheduled: "warning", created: "warning", blocked: "warning",
     missed: "error", rejected: "error", failed: "error", cancelled: "error",
     refunded: "info", draft: "muted", published: "success",
-    online: "info", offline: "default", shipped: "info", upi: "info", card: "info", wallet: "info", netbanking: "info",
+    online: "info", offline: "default", cash: "success", shipped: "info", upi: "info", card: "info", wallet: "info", netbanking: "info",
   };
   return map[status] || "default";
 };

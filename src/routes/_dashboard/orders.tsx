@@ -24,6 +24,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { StatusBadge } from "@/components/clinic/StatusBadge";
+import { PaginationControls } from "@/components/clinic/PaginationControls";
 import {
   Dialog,
   DialogContent,
@@ -56,6 +57,8 @@ function OrdersPage() {
   const [paymentFilter, setPaymentFilter] = useState("all");
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
   const [isExporting, setIsExporting] = useState(false);
 
   const handleExportOrders = async () => {
@@ -93,7 +96,8 @@ function OrdersPage() {
     payment_status: paymentFilter === "all" ? undefined : paymentFilter,
     startDate: startDate || undefined,
     endDate: endDate || undefined,
-    limit: 50,
+    page,
+    limit: pageSize,
   };
 
   const ordersQuery = useQuery({
@@ -103,6 +107,7 @@ function OrdersPage() {
   });
 
   const orders = ordersQuery.data?.data || [];
+  const ordersPagination = ordersQuery.data?.pagination;
 
   // Delete Order Mutation
   const deleteMutation = useMutation({
@@ -218,7 +223,7 @@ function OrdersPage() {
                 placeholder="Search by order #, customer name, phone, or email..."
                 className="pl-9"
                 value={search}
-                onChange={(e) => setSearch(e.target.value)}
+                onChange={(e) => { setSearch(e.target.value); setPage(1); }}
               />
             </div>
             <div className="flex flex-wrap gap-1.5">
@@ -227,7 +232,7 @@ function OrdersPage() {
                   key={st}
                   size="sm"
                   variant={statusFilter === st ? "default" : "outline"}
-                  onClick={() => setStatusFilter(st)}
+                  onClick={() => { setStatusFilter(st); setPage(1); }}
                   className="capitalize text-xs h-9"
                 >
                   {st}
@@ -245,7 +250,7 @@ function OrdersPage() {
                     key={pf}
                     size="sm"
                     variant={paymentFilter === pf ? "default" : "outline"}
-                    onClick={() => setPaymentFilter(pf)}
+                    onClick={() => { setPaymentFilter(pf); setPage(1); }}
                     className="capitalize text-xs h-8"
                   >
                     {pf === "completed" ? "Paid" : pf}
@@ -261,7 +266,7 @@ function OrdersPage() {
                 type="date"
                 className="h-8 w-32 text-xs"
                 value={startDate}
-                onChange={(e) => setStartDate(e.target.value)}
+                onChange={(e) => { setStartDate(e.target.value); setPage(1); }}
                 placeholder="From"
               />
               <span className="text-muted-foreground">to</span>
@@ -269,7 +274,7 @@ function OrdersPage() {
                 type="date"
                 className="h-8 w-32 text-xs"
                 value={endDate}
-                onChange={(e) => setEndDate(e.target.value)}
+                onChange={(e) => { setEndDate(e.target.value); setPage(1); }}
                 placeholder="To"
               />
               {(startDate || endDate || search || statusFilter !== "all" || paymentFilter !== "all") && (
@@ -284,6 +289,7 @@ function OrdersPage() {
                     setPaymentFilter("all");
                     setStartDate("");
                     setEndDate("");
+                    setPage(1);
                   }}
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
@@ -410,6 +416,19 @@ function OrdersPage() {
           </div>
         </CardContent>
       </Card>
+
+      <PaginationControls
+        page={page}
+        pageSize={pageSize}
+        totalItems={ordersPagination?.total ?? orders.length}
+        totalPages={ordersPagination?.pages}
+        onPageChange={setPage}
+        onPageSizeChange={(nextSize) => {
+          setPageSize(nextSize);
+          setPage(1);
+        }}
+        itemLabel="orders"
+      />
 
       {/* ====================================================== */}
       {/* 4 & 5. Order Details / View Modal with Dispatch & WhatsApp */}

@@ -1,11 +1,14 @@
 export const PAD_LOGICAL_WIDTH = 791;
 export const PAD_LOGICAL_HEIGHT = 1024;
 export const DEFAULT_BASE_STROKE_WIDTH = 2.5;
+export const DEFAULT_ERASER_RADIUS = 14;
+export const STYLUS_ERASER_BUTTON_MASK = 32;
 export const PALM_CONTACT_THRESHOLD_PX = 40;
 export const PEN_PALM_REJECTION_WINDOW_MS = 5000;
 
-export type PointerInputType = "pen" | "touch" | "mouse" | string;
+export type PointerInputType = "pen" | "touch" | "mouse" | "eraser" | string;
 export type PalmRejectionMode = "smart" | "pen-only" | "off";
+export type CanvasTool = "pen" | "eraser";
 
 export interface StrokePoint {
   x: number;
@@ -298,4 +301,112 @@ export function redrawAllStrokes(ctx: CanvasRenderingContext2D, strokes: readonl
   for (const stroke of strokes) {
     renderStroke(ctx, stroke);
   }
+}
+
+export function cloneStrokes(strokes: readonly CanvasStroke[]): CanvasStroke[] {
+  return strokes.map((stroke) => ({
+    color: stroke.color,
+    baseWidth: stroke.baseWidth,
+    pointerType: stroke.pointerType,
+    points: stroke.points.map((pt) => ({ x: pt.x, y: pt.y, pressure: pt.pressure })),
+  }));
+}
+
+export function isEraserPointerInput(
+  pointerType: PointerInputType,
+  buttons: number | undefined,
+  activeTool: CanvasTool,
+): boolean {
+  if (pointerType === "eraser") return true;
+  if (typeof buttons === "number" && (buttons & STYLUS_ERASER_BUTTON_MASK) !== 0) {
+    return true;
+  }
+  return activeTool === "eraser";
+}
+
+export function distancePointToSegmentSq(
+  px: number,
+  py: number,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+): number {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq === 0) {
+    const ex = px - x1;
+    const ey = py - y1;
+    return ex * ex + ey * ey;
+  }
+  const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / lenSq));
+  const projX = x1 + t * dx;
+  const projY = y1 + t * dy;
+  const ex = px - projX;
+  const ey = py - projY;
+  return ex * ex + ey * ey;
+}
+
+export function doesStrokeIntersectEraseSegment(
+  stroke: CanvasStroke,
+  fromPoint: { x: number; y: number },
+  toPoint: { x: number; y: number },
+  radius: number = DEFAULT_ERASER_RADIUS,
+): boolean {
+  const pts = stroke.points;
+  if (pts.length === 0) return false;
+
+  const effectiveRadius = Math.max(2, radius) + (stroke.baseWidth || DEFAULT_BASE_STROKE_WIDTH) * 0.5;
+  const effectiveRadiusSq = effectiveRadius * effectiveRadius;
+
+  const moveDx = toPoint.x - fromPoint.x;
+  const moveDy = toPoint.y - fromPoint.y;
+  const moveDist = Math.hypot(moveDx, moveDy);
+  const stepSize = Math.max(2, radius * 0.5);
+  const steps = Math.max(1, Math.ceil(moveDist / stepSize));
+
+  for (let s = 0; s <= steps; s++) {
+    const t = steps === 0 ? 0 : s / steps;
+    const cx = fromPoint.x + moveDx * t;
+    const cy = fromPoint.y + moveDy * t;
+
+    if (pts.length === 1) {
+      const dx = cx - pts[0].x;
+      const dy = cy - pts[0].y;
+      if (dx * dx + dy * dy <= effectiveRadiusSq) return true;
+      continue;
+    }
+
+    for (let i = 1; i < pts.length; i++) {
+      if (
+        distancePointToSegmentSq(cx, cy, pts[i - 1].x, pts[i - 1].y, pts[i].x, pts[i].y) <=
+        effectiveRadiusSq
+      ) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+export function eraseStrokesAlongSegment(
+  strokes: readonly CanvasStroke[],
+  fromPoint: { x: number; y: number },
+  toPoint: { x: number; y: number },
+  radius: number = DEFAULT_ERASER_RADIUS,
+): { remainingStrokes: CanvasStroke[]; removedCount: number } {
+  const remainingStrokes: CanvasStroke[] = [];
+  let removedCount = 0;
+
+  for (const stroke of strokes) {
+    if (doesStrokeIntersectEraseSegment(stroke, fromPoint, toPoint, radius)) {
+      removedCount += 1;
+    } else {
+      remainingStrokes.push(stroke);
+    }
+  }
+
+  return { remainingStrokes, removedCount };
 }

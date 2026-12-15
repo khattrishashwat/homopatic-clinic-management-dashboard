@@ -4,16 +4,21 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   DEFAULT_BASE_STROKE_WIDTH,
+  DEFAULT_ERASER_RADIUS,
   PAD_LOGICAL_HEIGHT,
   PAD_LOGICAL_WIDTH,
+  STYLUS_ERASER_BUTTON_MASK,
   type CanvasStroke,
+  cloneStrokes,
   computePadDisplayScale,
   computeStrokeWidth,
   configureHiDpiCanvas,
+  eraseStrokesAlongSegment,
   extractSamplesFromPointerEvent,
   finishIncrementalStroke,
   getPadPointFromClient,
   getSafeDpr,
+  isEraserPointerInput,
   isLikelyPalmContact,
   normalizePressure,
   redrawAllStrokes,
@@ -351,4 +356,60 @@ test("PrescriptionsPage source uses Pointer Events, touch-none, refs, and preser
   assert.match(pageSource, /handleDownloadDirectImage/);
   assert.match(pageSource, /@media print/);
   assert.match(pageSource, /Prescription History/);
+});
+
+test("Eraser input detection supports toolbar eraser, pointerType eraser, and stylus button 32", () => {
+  assert.equal(isEraserPointerInput("pen", 1, "pen"), false);
+  assert.equal(isEraserPointerInput("pen", 1, "eraser"), true);
+  assert.equal(isEraserPointerInput("eraser", 1, "pen"), true);
+  assert.equal(isEraserPointerInput("pen", STYLUS_ERASER_BUTTON_MASK, "pen"), true);
+  assert.equal(isEraserPointerInput("pen", 1 | STYLUS_ERASER_BUTTON_MASK, "pen"), true);
+});
+
+test("Stroke eraser removes only touched strokes and preserves surrounding ink", () => {
+  const line1: CanvasStroke = {
+    color: "#1e3a8a",
+    baseWidth: DEFAULT_BASE_STROKE_WIDTH,
+    pointerType: "pen",
+    points: [
+      { x: 250, y: 400, pressure: 0.5 },
+      { x: 350, y: 400, pressure: 0.5 },
+    ],
+  };
+  const line2: CanvasStroke = {
+    color: "#1e3a8a",
+    baseWidth: DEFAULT_BASE_STROKE_WIDTH,
+    pointerType: "pen",
+    points: [
+      { x: 250, y: 460, pressure: 0.5 },
+      { x: 350, y: 460, pressure: 0.5 },
+    ],
+  };
+  const dot3: CanvasStroke = {
+    color: "#000000",
+    baseWidth: DEFAULT_BASE_STROKE_WIDTH,
+    pointerType: "pen",
+    points: [{ x: 260, y: 520, pressure: 0.5 }],
+  };
+
+  const original = [line1, line2, dot3];
+  const snapshot = cloneStrokes(original);
+
+  // Fast swipe across line2 only
+  const { remainingStrokes, removedCount } = eraseStrokesAlongSegment(
+    original,
+    { x: 300, y: 435 },
+    { x: 300, y: 485 },
+    DEFAULT_ERASER_RADIUS,
+  );
+
+  assert.equal(removedCount, 1);
+  assert.equal(remainingStrokes.length, 2);
+  assert.deepEqual(remainingStrokes[0], line1);
+  assert.deepEqual(remainingStrokes[1], dot3);
+
+  // Snapshot remains untouched for Undo
+  assert.equal(snapshot.length, 3);
+  snapshot[0].points[0].x = 999;
+  assert.equal(line1.points[0].x, 250);
 });

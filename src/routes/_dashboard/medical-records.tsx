@@ -11,6 +11,7 @@ import { Input } from "@/components/ui/input";
 import { medicalRecordsApi, type MedicalRecordDto } from "@/services/adminApi";
 import { formatDate } from "@/lib/format";
 import { getAssetUrl } from "@/utils/httpsclient";
+import { PaginationControls } from "@/components/clinic/PaginationControls";
 
 export const Route = createFileRoute("/_dashboard/medical-records")({
   component: MedicalRecordsPage,
@@ -20,8 +21,14 @@ function MedicalRecordsPage() {
   const queryClient = useQueryClient();
   const [showUpload, setShowUpload] = useState(false);
   const [preview, setPreview] = useState<MedicalRecordDto | null>(null);
-  const recordsQuery = useQuery({ queryKey: ["medical-records"], queryFn: () => medicalRecordsApi.list({ limit: 50 }) });
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
+  const recordsQuery = useQuery({
+    queryKey: ["medical-records", page, pageSize],
+    queryFn: () => medicalRecordsApi.list({ page, limit: pageSize }),
+  });
   const records = recordsQuery.data?.data || [];
+  const recordsPagination = recordsQuery.data?.pagination;
   const uploadMutation = useMutation({
     mutationFn: (formData: FormData) => medicalRecordsApi.upload(formData),
     onSuccess: () => {
@@ -73,6 +80,19 @@ function MedicalRecordsPage() {
         ))}
       </div>
       {!recordsQuery.isLoading && records.length === 0 && <p className="text-sm text-muted-foreground">No records found</p>}
+
+      <PaginationControls
+        page={page}
+        pageSize={pageSize}
+        totalItems={recordsPagination?.total ?? records.length}
+        totalPages={recordsPagination?.pages}
+        onPageChange={setPage}
+        onPageSizeChange={(nextSize) => {
+          setPageSize(nextSize);
+          setPage(1);
+        }}
+        itemLabel="records"
+      />
 
       <Dialog open={showUpload} onOpenChange={setShowUpload}>
         <DialogContent>

@@ -7,6 +7,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { StatusBadge } from "@/components/clinic/StatusBadge";
+import { PaginationControls } from "@/components/clinic/PaginationControls";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { paymentsApi, type PaymentDto } from "@/services/adminApi";
 import { formatCurrency, formatDate } from "@/lib/format";
@@ -18,14 +19,36 @@ export const Route = createFileRoute("/_dashboard/payments")({
 function PaymentsPage() {
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
+  const [methodFilter, setMethodFilter] = useState("all");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
   const [selected, setSelected] = useState<PaymentDto | null>(null);
   const paymentsQuery = useQuery({
-    queryKey: ["payments", statusFilter],
-    queryFn: () => paymentsApi.list({ status: statusFilter === "all" ? undefined : statusFilter, limit: 50 }),
+    queryKey: ["payments", statusFilter, methodFilter, page, pageSize],
+    queryFn: () =>
+      paymentsApi.list({
+        status: statusFilter === "all" ? undefined : statusFilter,
+        payment_method: methodFilter === "all" ? undefined : methodFilter,
+        page,
+        limit: pageSize,
+      }),
     refetchInterval: 15000,
   });
   const payments = paymentsQuery.data?.data || [];
-  const filtered = payments.filter((payment) => (payment.customer_name || payment.patient?.name || (payment as any).order?.customer_name || "").toLowerCase().includes(search.toLowerCase()));
+  const paymentsPagination = paymentsQuery.data?.pagination;
+  const term = search.trim().toLowerCase();
+  const filtered = payments.filter((payment) => {
+    if (!term) return true;
+    const name = (
+      payment.customer_name ||
+      payment.patient?.name ||
+      (payment as any).order?.customer_name ||
+      ""
+    ).toLowerCase();
+    const desc = (payment.description || "").toLowerCase();
+    const method = (payment.payment_method || "").toLowerCase();
+    return name.includes(term) || desc.includes(term) || method.includes(term) || payment._id.toLowerCase().includes(term);
+  });
   const totalRevenue = payments.filter((payment) => payment.status === "captured").reduce((sum, payment) => sum + payment.amount, 0);
   const pendingDues = payments.filter((payment) => payment.status === "pending" || payment.status === "created").reduce((sum, payment) => sum + payment.amount, 0);
 
@@ -35,16 +58,32 @@ function PaymentsPage() {
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
         <Summary icon={IndianRupee} label="Total Revenue" value={formatCurrency(totalRevenue)} />
         <Summary icon={Clock} label="Pending Dues" value={formatCurrency(pendingDues)} />
-        <Summary icon={TrendingUp} label="Transactions" value={String(payments.length)} />
+        <Summary icon={TrendingUp} label="Transactions" value={String(paymentsPagination?.total ?? payments.length)} />
       </div>
-      <div className="flex flex-col gap-3 sm:flex-row">
-        <div className="relative flex-1">
-          <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-          <Input placeholder="Search payments..." className="pl-9" value={search} onChange={(event) => setSearch(event.target.value)} />
+      <div className="space-y-2">
+        <div className="flex flex-col gap-3 sm:flex-row">
+          <div className="relative flex-1">
+            <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+            <Input placeholder="Search payments by patient, description, or ID..." className="pl-9" value={search} onChange={(event) => setSearch(event.target.value)} />
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {["all", "captured", "pending", "failed", "refunded"].map((status) => (
+              <Button key={status} size="sm" variant={statusFilter === status ? "default" : "outline"} onClick={() => { setStatusFilter(status); setPage(1); }} className="capitalize text-xs">{status}</Button>
+            ))}
+          </div>
         </div>
-        <div className="flex gap-2">
-          {["all", "captured", "pending", "failed", "refunded"].map((status) => (
-            <Button key={status} size="sm" variant={statusFilter === status ? "default" : "outline"} onClick={() => setStatusFilter(status)} className="capitalize text-xs">{status}</Button>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-xs font-medium text-muted-foreground mr-1">Payment Mode:</span>
+          {["all", "cash", "upi", "card", "online", "offline"].map((mode) => (
+            <Button
+              key={mode}
+              size="sm"
+              variant={methodFilter === mode ? "default" : "outline"}
+              onClick={() => { setMethodFilter(mode); setPage(1); }}
+              className="capitalize text-xs h-7"
+            >
+              {mode}
+            </Button>
           ))}
         </div>
       </div>
@@ -72,6 +111,18 @@ function PaymentsPage() {
           </div>
         </CardContent>
       </Card>
+      <PaginationControls
+        page={page}
+        pageSize={pageSize}
+        totalItems={paymentsPagination?.total ?? filtered.length}
+        totalPages={paymentsPagination?.pages}
+        onPageChange={setPage}
+        onPageSizeChange={(nextSize) => {
+          setPageSize(nextSize);
+          setPage(1);
+        }}
+        itemLabel="payments"
+      />
       <Dialog open={!!selected} onOpenChange={() => setSelected(null)}>
         <DialogContent>
           <DialogHeader><DialogTitle>Transaction Details</DialogTitle><DialogDescription>{selected?._id}</DialogDescription></DialogHeader>

@@ -12,6 +12,7 @@ import {
   FileText,
   History,
   PenTool,
+  Pencil,
   Plus,
   Printer,
   Redo2,
@@ -23,12 +24,14 @@ import {
   Undo2,
   UploadCloud,
   User,
+  UserPlus,
   X,
 } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { PaginationControls } from "@/components/clinic/PaginationControls";
 import {
   patientsApi,
   prescriptionsApi,
@@ -42,13 +45,18 @@ import {
   PAD_LOGICAL_HEIGHT,
   PAD_LOGICAL_WIDTH,
   DEFAULT_BASE_STROKE_WIDTH,
+  DEFAULT_ERASER_RADIUS,
   type CanvasStroke,
+  type CanvasTool,
   type PalmRejectionMode,
+  cloneStrokes,
   computePadDisplayScale,
   configureHiDpiCanvas,
+  eraseStrokesAlongSegment,
   extractSamplesFromPointerEvent,
   finishIncrementalStroke,
   getPadPointFromClient,
+  isEraserPointerInput,
   redrawAllStrokes,
   renderIncrementalStrokePoints,
   shouldAcceptPointerDown,
@@ -63,7 +71,17 @@ function PrescriptionsPage() {
   const queryClient = useQueryClient();
   const [activeView, setActiveView] = useState<"pad" | "history">("pad");
   const [searchHistory, setSearchHistory] = useState("");
+  const [historyPage, setHistoryPage] = useState(1);
+  const [historyPageSize, setHistoryPageSize] = useState(10);
   const [previewRx, setPreviewRx] = useState<PrescriptionDto | null>(null);
+  const [showQuickAddPatient, setShowQuickAddPatient] = useState(false);
+  const [quickPatient, setQuickPatient] = useState({
+    name: "",
+    phone: "",
+    age: "",
+    gender: "",
+    email: "",
+  });
   const [templateError, setTemplateError] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
 
@@ -109,27 +127,41 @@ function PrescriptionsPage() {
 
   // Drawing Canvas State (Pen Mode)
   const [drawingMode, setDrawingMode] = useState<"type" | "pen">("type");
+  const [penTool, setPenTool] = useState<CanvasTool>("pen");
+  const [eraserRadius, setEraserRadius] = useState<number>(DEFAULT_ERASER_RADIUS);
   const [penColor, setPenColor] = useState<string>("#1e3a8a"); // Default Navy Blue ink
   const [palmRejectionMode, setPalmRejectionMode] = useState<PalmRejectionMode>("smart");
-  const [strokeCounts, setStrokeCounts] = useState({ undo: 0, redo: 0 });
+  const [strokeCounts, setStrokeCounts] = useState({ undo: 0, redo: 0, strokes: 0 });
   const [padScale, setPadScale] = useState(1);
+  const [editingRx, setEditingRx] = useState<PrescriptionDto | null>(null);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const padContainerRef = useRef<HTMLDivElement | null>(null);
   const isDrawingRef = useRef(false);
+  const activeActionRef = useRef<"draw" | "erase" | null>(null);
   const activePointerIdRef = useRef<number | null>(null);
   const activeStrokeRef = useRef<CanvasStroke | null>(null);
+  const lastErasePointRef = useRef<{ x: number; y: number } | null>(null);
+  const eraseStartSnapshotRef = useRef<CanvasStroke[] | null>(null);
+  const eraseDidModifyRef = useRef(false);
   const lastPenTimestampRef = useRef<number>(0);
   const strokesRef = useRef<CanvasStroke[]>([]);
-  const redoStackRef = useRef<CanvasStroke[]>([]);
+  const undoHistoryRef = useRef<CanvasStroke[][]>([]);
+  const redoHistoryRef = useRef<CanvasStroke[][]>([]);
   const lastDprRef = useRef<number>(1);
 
   // Queries
   const prescriptionsQuery = useQuery({
-    queryKey: ["prescriptions", searchHistory],
-    queryFn: () => prescriptionsApi.list({ search: searchHistory, limit: 100 }),
+    queryKey: ["prescriptions", searchHistory, historyPage, historyPageSize],
+    queryFn: () =>
+      prescriptionsApi.list({
+        search: searchHistory,
+        page: historyPage,
+        limit: historyPageSize,
+      }),
   });
   const prescriptions = prescriptionsQuery.data?.data || [];
+  const prescriptionsPagination = prescriptionsQuery.data?.pagination;
 
   const patientsQuery = useQuery({
     queryKey: ["patients-selector", patientSearch],
@@ -137,10 +169,86 @@ function PrescriptionsPage() {
   });
   const availablePatients = patientsQuery.data?.data || [];
 
+  const applyPatientSelection = useCallback((p: PatientDto) => {
+    setSelectedPatient(p);
+    setPatientSearch("");
+    if (p.age !== undefined && p.age !== null && String(p.age).trim() !== "") {
+      setPatientAge(String(p.age));
+    } else if (p.dob) {
+      const calc = getAge(p.dob);
+      setPatientAge(calc !== "-" ? calc : "");
+    } else {
+      setPatientAge("");
+    }
+  }, []);
+
+  // Auto-select patient if navigated with ?patientId=...
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const pid = params.get("patientId");
+    if (!pid) return;
+
+    let cancelled = false;
+    patientsApi
+      .getById(pid)
+      .then((res: PatientDto & { data?: PatientDto }) => {
+        if (cancelled) return;
+        const patient = res?.data && typeof res.data === "object" ? res.data : res;
+        if (patient && patient._id) {
+          applyPatientSelection(patient);
+          setActiveView("pad");
+        }
+      })
+      .catch(() => {
+        // Ignore if patient lookup fails
+      });
+
+    try {
+      const cleanUrl = window.location.pathname;
+      window.history.replaceState({}, "", cleanUrl);
+    } catch {
+      // Ignore history errors
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [applyPatientSelection]);
+
+  const quickAddPatientMutation = useMutation({
+    mutationFn: () =>
+      patientsApi.create({
+        name: quickPatient.name.trim(),
+        phone: quickPatient.phone.trim(),
+        email: quickPatient.email.trim() || undefined,
+        age: quickPatient.age.trim() ? Number(quickPatient.age) : undefined,
+        gender: quickPatient.gender || undefined,
+      }),
+    onSuccess: (res: PatientDto & { data?: PatientDto }) => {
+      const created = res?.data && typeof res.data === "object" ? res.data : res;
+      if (created && created._id) {
+        applyPatientSelection(created);
+        toast.success(`Patient added & selected! (${created.patientId || created.name})`);
+      } else {
+        toast.success("Patient registered!");
+      }
+      setShowQuickAddPatient(false);
+      setQuickPatient({ name: "", phone: "", age: "", gender: "", email: "" });
+      queryClient.invalidateQueries({ queryKey: ["patients"] });
+      queryClient.invalidateQueries({ queryKey: ["patients-selector"] });
+    },
+    onError: (err: unknown) => {
+      const msg = (err as { message?: string })?.message || "Failed to add patient";
+      toast.error(msg);
+    },
+  });
+
   const syncStrokeCounts = useCallback(() => {
     setStrokeCounts({
-      undo: strokesRef.current.length,
-      redo: redoStackRef.current.length,
+      undo: undoHistoryRef.current.length,
+      redo: redoHistoryRef.current.length,
+      strokes: strokesRef.current.length,
     });
   }, []);
 
@@ -170,7 +278,7 @@ function PrescriptionsPage() {
     return () => {
       window.removeEventListener("resize", handleDprOrResize);
     };
-  }, [activeView, syncCanvasResolutionAndRedraw]);
+  }, [activeView, editingRx?._id, syncCanvasResolutionAndRedraw]);
 
   // Responsive fit-to-width scaling for narrow portrait tablets without clipping
   useEffect(() => {
@@ -211,19 +319,23 @@ function PrescriptionsPage() {
       canvas.removeEventListener("touchstart", preventTouchDefault);
       canvas.removeEventListener("touchmove", preventTouchDefault);
       isDrawingRef.current = false;
+      activeActionRef.current = null;
       activePointerIdRef.current = null;
       activeStrokeRef.current = null;
+      lastErasePointRef.current = null;
+      eraseStartSnapshotRef.current = null;
+      eraseDidModifyRef.current = false;
     };
   }, [activeView, drawingMode]);
 
-  // Canvas Pointer Events Handlers (Unified Stylus / Touch / Mouse)
+  // Canvas Pointer Events Handlers (Unified Stylus / Touch / Mouse + Hardware Eraser)
   const handlePointerDown = (e: ReactPointerEvent<HTMLCanvasElement>) => {
     if (drawingMode !== "pen") return;
     const canvas = canvasRef.current;
     if (!canvas) return;
 
     const now = Date.now();
-    if (e.pointerType === "pen") {
+    if (e.pointerType === "pen" || (e.pointerType as string) === "eraser") {
       lastPenTimestampRef.current = now;
     }
 
@@ -264,7 +376,33 @@ function PrescriptionsPage() {
 
     const rect = canvas.getBoundingClientRect();
     const startPoint = getPadPointFromClient(e.clientX, e.clientY, rect, e.pressure, e.pointerType);
+    const shouldErase = isEraserPointerInput(e.pointerType, e.buttons, penTool);
 
+    activePointerIdRef.current = e.pointerId;
+    isDrawingRef.current = true;
+
+    if (shouldErase) {
+      activeActionRef.current = "erase";
+      activeStrokeRef.current = null;
+      eraseStartSnapshotRef.current = cloneStrokes(strokesRef.current);
+      eraseDidModifyRef.current = false;
+      lastErasePointRef.current = startPoint;
+
+      const { remainingStrokes, removedCount } = eraseStrokesAlongSegment(
+        strokesRef.current,
+        startPoint,
+        startPoint,
+        eraserRadius,
+      );
+      if (removedCount > 0) {
+        strokesRef.current = remainingStrokes;
+        eraseDidModifyRef.current = true;
+        redrawAllStrokes(ctx, strokesRef.current);
+      }
+      return;
+    }
+
+    activeActionRef.current = "draw";
     const newStroke: CanvasStroke = {
       color: penColor,
       baseWidth: DEFAULT_BASE_STROKE_WIDTH,
@@ -272,10 +410,7 @@ function PrescriptionsPage() {
       points: [startPoint],
     };
 
-    activePointerIdRef.current = e.pointerId;
     activeStrokeRef.current = newStroke;
-    isDrawingRef.current = true;
-
     renderIncrementalStrokePoints(ctx, newStroke, 0);
   };
 
@@ -283,12 +418,11 @@ function PrescriptionsPage() {
     if (!isDrawingRef.current || drawingMode !== "pen") return;
     if (activePointerIdRef.current !== e.pointerId) return;
     const canvas = canvasRef.current;
-    const activeStroke = activeStrokeRef.current;
-    if (!canvas || !activeStroke) return;
+    if (!canvas) return;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
-    if (e.pointerType === "pen") {
+    if (e.pointerType === "pen" || (e.pointerType as string) === "eraser") {
       lastPenTimestampRef.current = Date.now();
     }
 
@@ -296,6 +430,46 @@ function PrescriptionsPage() {
 
     const rect = canvas.getBoundingClientRect();
     const samples = extractSamplesFromPointerEvent(e.nativeEvent);
+
+    if (activeActionRef.current === "erase") {
+      let currentStrokes = strokesRef.current;
+      let prevErasePt = lastErasePointRef.current;
+      let removedAnyInMove = false;
+
+      for (const sample of samples) {
+        const nextPoint = getPadPointFromClient(
+          sample.clientX,
+          sample.clientY,
+          rect,
+          sample.pressure,
+          e.pointerType,
+        );
+        const fromPt = prevErasePt || nextPoint;
+        const { remainingStrokes, removedCount } = eraseStrokesAlongSegment(
+          currentStrokes,
+          fromPt,
+          nextPoint,
+          eraserRadius,
+        );
+        if (removedCount > 0) {
+          currentStrokes = remainingStrokes;
+          removedAnyInMove = true;
+          eraseDidModifyRef.current = true;
+        }
+        prevErasePt = nextPoint;
+      }
+
+      lastErasePointRef.current = prevErasePt;
+      if (removedAnyInMove) {
+        strokesRef.current = currentStrokes;
+        ctx.setTransform(lastDprRef.current, 0, 0, lastDprRef.current, 0, 0);
+        redrawAllStrokes(ctx, strokesRef.current);
+      }
+      return;
+    }
+
+    const activeStroke = activeStrokeRef.current;
+    if (!activeStroke) return;
     const prevLen = activeStroke.points.length;
 
     for (const sample of samples) {
@@ -333,7 +507,10 @@ function PrescriptionsPage() {
 
     const canvas = canvasRef.current;
     const pointerId = activePointerIdRef.current;
+    const action = activeActionRef.current;
     const activeStroke = activeStrokeRef.current;
+    const eraseSnapshot = eraseStartSnapshotRef.current;
+    const eraseDidModify = eraseDidModifyRef.current;
 
     if (canvas && pointerId !== null) {
       try {
@@ -346,12 +523,34 @@ function PrescriptionsPage() {
     }
 
     isDrawingRef.current = false;
+    activeActionRef.current = null;
     activePointerIdRef.current = null;
     activeStrokeRef.current = null;
+    lastErasePointRef.current = null;
+    eraseStartSnapshotRef.current = null;
+    eraseDidModifyRef.current = false;
+
+    const ctx = canvas?.getContext("2d");
+
+    if (action === "erase") {
+      if (options?.isCancel && eraseSnapshot) {
+        strokesRef.current = eraseSnapshot;
+        if (ctx) {
+          ctx.setTransform(lastDprRef.current, 0, 0, lastDprRef.current, 0, 0);
+          redrawAllStrokes(ctx, strokesRef.current);
+        }
+        return;
+      }
+      if (eraseDidModify && eraseSnapshot) {
+        undoHistoryRef.current.push(eraseSnapshot);
+        redoHistoryRef.current = [];
+        syncStrokeCounts();
+      }
+      return;
+    }
 
     if (!activeStroke || activeStroke.points.length === 0) return;
 
-    const ctx = canvas?.getContext("2d");
     if (options?.isCancel && activeStroke.points.length <= 1) {
       if (ctx) {
         redrawAllStrokes(ctx, strokesRef.current);
@@ -364,8 +563,9 @@ function PrescriptionsPage() {
       finishIncrementalStroke(ctx, activeStroke);
     }
 
+    undoHistoryRef.current.push(cloneStrokes(strokesRef.current));
     strokesRef.current.push(activeStroke);
-    redoStackRef.current = [];
+    redoHistoryRef.current = [];
     syncStrokeCounts();
   };
 
@@ -379,11 +579,11 @@ function PrescriptionsPage() {
 
   const handleUndoStroke = () => {
     const canvas = canvasRef.current;
-    if (!canvas || strokesRef.current.length === 0) return;
-    const popped = strokesRef.current.pop();
-    if (popped) {
-      redoStackRef.current.push(popped);
-    }
+    if (!canvas || undoHistoryRef.current.length === 0) return;
+    const previous = undoHistoryRef.current.pop();
+    if (!previous) return;
+    redoHistoryRef.current.push(cloneStrokes(strokesRef.current));
+    strokesRef.current = previous;
     const ctx = canvas.getContext("2d");
     if (ctx) {
       ctx.setTransform(lastDprRef.current, 0, 0, lastDprRef.current, 0, 0);
@@ -394,11 +594,11 @@ function PrescriptionsPage() {
 
   const handleRedoStroke = () => {
     const canvas = canvasRef.current;
-    if (!canvas || redoStackRef.current.length === 0) return;
-    const restored = redoStackRef.current.pop();
-    if (restored) {
-      strokesRef.current.push(restored);
-    }
+    if (!canvas || redoHistoryRef.current.length === 0) return;
+    const next = redoHistoryRef.current.pop();
+    if (!next) return;
+    undoHistoryRef.current.push(cloneStrokes(strokesRef.current));
+    strokesRef.current = next;
     const ctx = canvas.getContext("2d");
     if (ctx) {
       ctx.setTransform(lastDprRef.current, 0, 0, lastDprRef.current, 0, 0);
@@ -407,12 +607,23 @@ function PrescriptionsPage() {
     syncStrokeCounts();
   };
 
-  const clearCanvasStrokes = () => {
+  const clearCanvasStrokes = (options?: { recordHistory?: boolean }) => {
     isDrawingRef.current = false;
+    activeActionRef.current = null;
     activePointerIdRef.current = null;
     activeStrokeRef.current = null;
+    lastErasePointRef.current = null;
+    eraseStartSnapshotRef.current = null;
+    eraseDidModifyRef.current = false;
+
+    if (options?.recordHistory && strokesRef.current.length > 0) {
+      undoHistoryRef.current.push(cloneStrokes(strokesRef.current));
+      redoHistoryRef.current = [];
+    } else {
+      undoHistoryRef.current = [];
+      redoHistoryRef.current = [];
+    }
     strokesRef.current = [];
-    redoStackRef.current = [];
     syncStrokeCounts();
 
     const canvas = canvasRef.current;
@@ -529,29 +740,102 @@ function PrescriptionsPage() {
     return canvas.toDataURL("image/jpeg", 0.92);
   };
 
-  // Upload Mutation
+  const resetPadForm = () => {
+    setEditingRx(null);
+    setRxText("");
+    setAdviceText("");
+    setVitals({ height: "", weight: "", bp: "", pulse: "", spo2: "", temp: "", bsug: "" });
+    setPrescriptionDate(new Date().toISOString().split("T")[0]);
+    clearCanvasStrokes({ recordHistory: false });
+  };
+
+  const handleStartEditRx = (rx: PrescriptionDto) => {
+    const fallbackPatient: PatientDto | null =
+      rx.patient && typeof rx.patient === "object"
+        ? rx.patient
+        : rx.patient_snapshot
+        ? {
+            _id: String((rx as unknown as { patient?: string }).patient || rx._id),
+            patientId: rx.patient_snapshot.patientId || "",
+            name: rx.patient_snapshot.name || "Patient",
+            email: "",
+            phone: rx.patient_snapshot.phone || "",
+            age: rx.patient_snapshot.age,
+            gender: rx.patient_snapshot.gender,
+          }
+        : null;
+
+    setEditingRx(rx);
+    setSelectedPatient(fallbackPatient);
+    setPatientSearch("");
+
+    const resolvedAge =
+      rx.patient_snapshot?.age !== undefined && rx.patient_snapshot?.age !== null
+        ? String(rx.patient_snapshot.age)
+        : fallbackPatient?.age !== undefined && fallbackPatient?.age !== null
+        ? String(fallbackPatient.age)
+        : fallbackPatient?.dob && getAge(fallbackPatient.dob) !== "-"
+        ? getAge(fallbackPatient.dob)
+        : "";
+    setPatientAge(resolvedAge);
+
+    const rawDate = rx.prescription_date || rx.created_at;
+    setPrescriptionDate(
+      rawDate ? new Date(rawDate).toISOString().split("T")[0] : new Date().toISOString().split("T")[0],
+    );
+
+    setVitals({
+      height: rx.vitals?.height || "",
+      weight: rx.vitals?.weight || "",
+      bp: rx.vitals?.bp || "",
+      pulse: rx.vitals?.pulse || "",
+      spo2: rx.vitals?.spo2 || "",
+      temp: rx.vitals?.temperature || "",
+      bsug: rx.vitals?.blood_sugar || "",
+    });
+    setAdviceText(rx.advice?.general || "");
+    setRxText(rx.notes || "");
+
+    const loadedStrokes = Array.isArray(rx.canvas_strokes)
+      ? cloneStrokes(rx.canvas_strokes as CanvasStroke[])
+      : [];
+    strokesRef.current = loadedStrokes;
+    undoHistoryRef.current = [];
+    redoHistoryRef.current = [];
+    syncStrokeCounts();
+
+    if (loadedStrokes.length > 0 && !rx.notes?.trim()) {
+      setDrawingMode("pen");
+    }
+
+    setPreviewRx(null);
+    setActiveView("pad");
+    toast.info(`Loaded ${rx.prescriptionNumber || "prescription"} for editing`);
+  };
+
+  // Upload / Update Mutation
   const uploadMutation = useMutation({
-    mutationFn: async (payload: Record<string, unknown>) =>
-      prescriptionsApi.create(payload),
-    onSuccess: (res: PrescriptionDto & { data?: PrescriptionDto }) => {
+    mutationFn: async (input: { rxId?: string; payload: Record<string, unknown> }) =>
+      input.rxId
+        ? prescriptionsApi.update(input.rxId, input.payload)
+        : prescriptionsApi.create(input.payload),
+    onSuccess: (res: PrescriptionDto & { data?: PrescriptionDto }, variables) => {
       setIsUploading(false);
       const rxNo = res?.prescriptionNumber || res?.data?.prescriptionNumber || "";
       toast.success(
-        `Prescription uploaded & saved successfully! ${rxNo ? `(${rxNo})` : ""}`,
+        variables.rxId
+          ? `Prescription updated successfully! ${rxNo ? `(${rxNo})` : ""}`
+          : `Prescription uploaded & saved successfully! ${rxNo ? `(${rxNo})` : ""}`,
       );
       queryClient.invalidateQueries({ queryKey: ["prescriptions"] });
-      // Clear pad
-      setRxText("");
-      setAdviceText("");
-      setVitals({ height: "", weight: "", bp: "", pulse: "", spo2: "", temp: "", bsug: "" });
-      clearCanvasStrokes();
+      resetPadForm();
       setActiveView("history");
     },
     onError: (err: unknown) => {
       setIsUploading(false);
       const errObj = err as { response?: { data?: { message?: string } }; message?: string };
       toast.error(
-        errObj?.response?.data?.message || errObj?.message || "Failed to upload prescription",
+        errObj?.response?.data?.message || errObj?.message || "Failed to save prescription",
       );
     },
   });
@@ -618,28 +902,32 @@ function PrescriptionsPage() {
         throw new Error("Image upload did not return a valid URL or key.");
       }
 
-      // 3. Send URL and prescription details to /admin/prescriptions (WITHOUT base64 imageData)
+      // 3. Send URL, strokes, and prescription details to /admin/prescriptions (create or update)
       uploadMutation.mutate({
-        patientId: patientIdStr,
-        prescriptionDate,
-        age: patientAge ? Number(patientAge) : selectedPatient.age || undefined,
-        imageUrl: uploadedUrl,
-        image_url: uploadedUrl,
-        image_s3_key: uploadedKey,
-        image_s3_bucket: uploadedBucket,
-        vitals: {
-          height: vitals.height,
-          weight: vitals.weight,
-          bp: vitals.bp,
-          pulse: vitals.pulse,
-          spo2: vitals.spo2,
-          temperature: vitals.temp,
-          blood_sugar: vitals.bsug,
+        rxId: editingRx?._id,
+        payload: {
+          patientId: patientIdStr,
+          prescriptionDate,
+          age: patientAge ? Number(patientAge) : selectedPatient.age || undefined,
+          imageUrl: uploadedUrl,
+          image_url: uploadedUrl,
+          image_s3_key: uploadedKey,
+          image_s3_bucket: uploadedBucket,
+          vitals: {
+            height: vitals.height,
+            weight: vitals.weight,
+            bp: vitals.bp,
+            pulse: vitals.pulse,
+            spo2: vitals.spo2,
+            temperature: vitals.temp,
+            blood_sugar: vitals.bsug,
+          },
+          advice: {
+            general: adviceText,
+          },
+          notes: rxText,
+          canvas_strokes: cloneStrokes(strokesRef.current),
         },
-        advice: {
-          general: adviceText,
-        },
-        notes: rxText,
       });
     } catch (err: unknown) {
       setIsUploading(false);
@@ -724,12 +1012,12 @@ function PrescriptionsPage() {
           >
             <PenTool className="mr-1.5 h-4 w-4" /> Write on Pad
           </Button>
-          <Button
+            <Button
             variant={activeView === "history" ? "default" : "outline"}
             size="sm"
             onClick={() => setActiveView("history")}
           >
-            <History className="mr-1.5 h-4 w-4" /> Prescription History ({prescriptions.length})
+            <History className="mr-1.5 h-4 w-4" /> Prescription History ({prescriptionsPagination?.total ?? prescriptions.length})
           </Button>
         </div>
       </div>
@@ -739,19 +1027,67 @@ function PrescriptionsPage() {
       {/* ============================================================== */}
       {activeView === "pad" && (
         <div className="space-y-4">
+          {editingRx && (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50/80 dark:bg-amber-950/30 dark:border-amber-800 px-4 py-2.5 text-xs">
+              <div className="space-y-0.5">
+                <p className="font-semibold text-amber-900 dark:text-amber-200 flex items-center gap-1.5">
+                  <Pencil className="h-3.5 w-3.5" />
+                  Editing Prescription {editingRx.prescriptionNumber || `#${editingRx._id.slice(-6).toUpperCase()}`}
+                </p>
+                {(!editingRx.canvas_strokes || editingRx.canvas_strokes.length === 0) &&
+                  (editingRx.image_url || editingRx.image_s3_key) && (
+                    <p className="text-amber-800/90 dark:text-amber-300/90">
+                      Legacy Rx: previous handwritten ink wasn’t stored as editable strokes. Vitals/text are loaded and any new strokes will be saved.
+                    </p>
+                  )}
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-7 text-xs border-amber-400 text-amber-900 hover:bg-amber-100 dark:text-amber-200"
+                onClick={() => {
+                  resetPadForm();
+                  toast.info("Switched back to new prescription");
+                }}
+              >
+                <X className="mr-1 h-3.5 w-3.5" /> Cancel Edit
+              </Button>
+            </div>
+          )}
+
           {/* Top Control Bar (Patient & Date Selector + Tools) */}
           <Card className="border-primary/20 bg-muted/20">
             <CardContent className="p-4">
               <div className="grid grid-cols-1 md:grid-cols-4 gap-4 items-end">
                 {/* 1. Patient Selector */}
                 <div className="md:col-span-2 relative">
-                  <label className="text-xs font-semibold text-foreground flex items-center gap-1 mb-1">
-                    <User className="h-3.5 w-3.5 text-primary" /> Select Patient *
-                  </label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-xs font-semibold text-foreground flex items-center gap-1">
+                      <User className="h-3.5 w-3.5 text-primary" /> Select Patient *
+                    </label>
+                    {!editingRx && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setQuickPatient((prev) => ({
+                            ...prev,
+                            name: !selectedPatient && patientSearch && !/^\d+$/.test(patientSearch.trim()) ? patientSearch.trim() : "",
+                            phone: !selectedPatient && patientSearch && /^\d+$/.test(patientSearch.trim()) ? patientSearch.trim() : "",
+                          }));
+                          setShowQuickAddPatient(true);
+                        }}
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-primary hover:underline"
+                      >
+                        <UserPlus className="h-3 w-3" /> Quick Add New Patient
+                      </button>
+                    )}
+                  </div>
                   <div className="relative">
                     <Input
                       placeholder="Type patient name, phone, or Patient ID..."
                       value={selectedPatient ? `${selectedPatient.name} (${selectedPatient.patientId})` : patientSearch}
+                      disabled={Boolean(editingRx)}
                       onChange={(e) => {
                         setSelectedPatient(null);
                         setPatientAge("");
@@ -759,7 +1095,7 @@ function PrescriptionsPage() {
                       }}
                       className="bg-background pr-8 font-medium"
                     />
-                    {selectedPatient && (
+                    {selectedPatient && !editingRx && (
                       <button
                         type="button"
                         onClick={() => {
@@ -775,24 +1111,13 @@ function PrescriptionsPage() {
                   </div>
 
                   {/* Dropdown Results */}
-                  {availablePatients.length > 0 && !selectedPatient && (
-                    <div className="absolute z-30 left-0 right-0 mt-1 max-h-48 overflow-y-auto rounded-md border bg-popover shadow-lg text-xs">
+                  {!selectedPatient && (availablePatients.length > 0 || patientSearch.trim().length >= 2) && (
+                    <div className="absolute z-30 left-0 right-0 mt-1 max-h-56 overflow-y-auto rounded-md border bg-popover shadow-lg text-xs">
                       {availablePatients.map((p) => (
                         <div
                           key={p._id}
                           className="p-2.5 cursor-pointer hover:bg-muted transition-colors flex items-center justify-between border-b last:border-0"
-                          onClick={() => {
-                            setSelectedPatient(p);
-                            setPatientSearch("");
-                            if (p.age !== undefined && p.age !== null && String(p.age).trim() !== "") {
-                              setPatientAge(String(p.age));
-                            } else if (p.dob) {
-                              const calc = getAge(p.dob);
-                              setPatientAge(calc !== "-" ? calc : "");
-                            } else {
-                              setPatientAge("");
-                            }
-                          }}
+                          onClick={() => applyPatientSelection(p)}
                         >
                           <div>
                             <p className="font-semibold text-foreground">{p.name}</p>
@@ -803,6 +1128,26 @@ function PrescriptionsPage() {
                           </span>
                         </div>
                       ))}
+                      {patientSearch.trim().length >= 2 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const term = patientSearch.trim();
+                            setQuickPatient({
+                              name: /^\d+$/.test(term) ? "" : term,
+                              phone: /^\d+$/.test(term) ? term : "",
+                              age: "",
+                              gender: "",
+                              email: "",
+                            });
+                            setShowQuickAddPatient(true);
+                          }}
+                          className="w-full p-2.5 text-left font-semibold text-primary hover:bg-primary/5 flex items-center gap-1.5 border-t bg-muted/30"
+                        >
+                          <UserPlus className="h-3.5 w-3.5" />
+                          + Add &ldquo;{patientSearch.trim()}&rdquo; as New Patient
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>
@@ -820,7 +1165,7 @@ function PrescriptionsPage() {
                   />
                 </div>
 
-                {/* 3. Action Button: Upload & Save */}
+                {/* 3. Action Button: Upload & Save / Update */}
                 <div className="flex gap-2">
                   <Button
                     type="button"
@@ -829,14 +1174,20 @@ function PrescriptionsPage() {
                     onClick={handleUploadAndSave}
                   >
                     <UploadCloud className="mr-1.5 h-4 w-4" />
-                    {isUploading || uploadMutation.isPending ? "Uploading..." : "Upload & Save"}
+                    {isUploading || uploadMutation.isPending
+                      ? editingRx
+                        ? "Updating..."
+                        : "Uploading..."
+                      : editingRx
+                      ? "Update Prescription"
+                      : "Upload & Save"}
                   </Button>
                 </div>
               </div>
 
-              {/* Tools row (Pen / Type Toggle, Color, Download) */}
+              {/* Tools row (Pen / Type Toggle, Eraser, Color, Download) */}
               <div className="mt-3 pt-3 border-t flex flex-wrap items-center justify-between gap-2 text-xs">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <span className="font-medium text-muted-foreground">Input Mode:</span>
                   <div className="inline-flex rounded-md border bg-background p-0.5">
                     <button
@@ -864,20 +1215,73 @@ function PrescriptionsPage() {
                   </div>
 
                   {drawingMode === "pen" && (
-                    <div className="flex flex-wrap items-center gap-1.5 ml-2">
-                      <span className="text-[11px] text-muted-foreground">Ink:</span>
-                      {["#1e3a8a", "#000000", "#b91c1c"].map((color) => (
+                    <div className="flex flex-wrap items-center gap-1.5 ml-1">
+                      <div className="inline-flex rounded-md border bg-background p-0.5" title="Draw or erase individual words/lines">
                         <button
-                          key={color}
                           type="button"
-                          onClick={() => setPenColor(color)}
-                          style={{ backgroundColor: color }}
-                          aria-label={`Select ink color ${color}`}
-                          className={`h-5 w-5 rounded-full border-2 ${
-                            penColor === color ? "border-primary ring-2 ring-primary/30" : "border-white"
+                          onClick={() => setPenTool("pen")}
+                          className={`flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium transition-colors ${
+                            penTool === "pen"
+                              ? "bg-primary text-primary-foreground"
+                              : "text-muted-foreground hover:text-foreground"
                           }`}
-                        />
-                      ))}
+                        >
+                          <PenTool className="h-3 w-3" /> Pen
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPenTool("eraser")}
+                          className={`flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium transition-colors ${
+                            penTool === "eraser"
+                              ? "bg-amber-600 text-white"
+                              : "text-muted-foreground hover:text-foreground"
+                          }`}
+                          title="Erase single word or line (also auto-activates with stylus eraser button)"
+                        >
+                          <Eraser className="h-3 w-3" /> Eraser
+                        </button>
+                      </div>
+
+                      {penTool === "pen" ? (
+                        <div className="flex items-center gap-1 ml-1">
+                          <span className="text-[11px] text-muted-foreground">Ink:</span>
+                          {["#1e3a8a", "#000000", "#b91c1c"].map((color) => (
+                            <button
+                              key={color}
+                              type="button"
+                              onClick={() => setPenColor(color)}
+                              style={{ backgroundColor: color }}
+                              aria-label={`Select ink color ${color}`}
+                              className={`h-5 w-5 rounded-full border-2 ${
+                                penColor === color ? "border-primary ring-2 ring-primary/30" : "border-white"
+                              }`}
+                            />
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="inline-flex items-center rounded-md border bg-background p-0.5 ml-1" title="Eraser size">
+                          {(
+                            [
+                              { size: 8, label: "S" },
+                              { size: 14, label: "M" },
+                              { size: 24, label: "L" },
+                            ] as const
+                          ).map((opt) => (
+                            <button
+                              key={opt.size}
+                              type="button"
+                              onClick={() => setEraserRadius(opt.size)}
+                              className={`px-2 py-0.5 rounded text-[11px] font-medium transition-colors ${
+                                eraserRadius === opt.size
+                                  ? "bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-200"
+                                  : "text-muted-foreground hover:text-foreground"
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      )}
 
                       <div className="inline-flex rounded-md border bg-background p-0.5 ml-1" title="Palm rejection mode">
                         {(
@@ -910,7 +1314,7 @@ function PrescriptionsPage() {
                         onClick={handleUndoStroke}
                         disabled={strokeCounts.undo === 0}
                         className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
-                        title="Undo last stroke"
+                        title="Undo last draw or erase"
                       >
                         <Undo2 className="mr-1 h-3 w-3" /> Undo
                       </Button>
@@ -921,7 +1325,7 @@ function PrescriptionsPage() {
                         onClick={handleRedoStroke}
                         disabled={strokeCounts.redo === 0}
                         className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
-                        title="Redo stroke"
+                        title="Redo"
                       >
                         <Redo2 className="mr-1 h-3 w-3" /> Redo
                       </Button>
@@ -929,11 +1333,12 @@ function PrescriptionsPage() {
                         type="button"
                         variant="ghost"
                         size="sm"
-                        onClick={clearCanvasStrokes}
-                        disabled={strokeCounts.undo === 0}
+                        onClick={() => clearCanvasStrokes({ recordHistory: true })}
+                        disabled={strokeCounts.strokes === 0}
                         className="h-7 px-2 text-xs text-muted-foreground hover:text-destructive"
+                        title="Clear all handwritten strokes"
                       >
-                        <Eraser className="mr-1 h-3 w-3" /> Clear Ink
+                        <Trash2 className="mr-1 h-3 w-3" /> Clear All Ink
                       </Button>
                     </div>
                   )}
@@ -1187,7 +1592,9 @@ Example:
                 }}
                 className={`absolute inset-0 w-full h-full ${
                   drawingMode === "pen"
-                    ? "cursor-crosshair pointer-events-auto touch-none select-none"
+                    ? penTool === "eraser"
+                      ? "cursor-cell pointer-events-auto touch-none select-none"
+                      : "cursor-crosshair pointer-events-auto touch-none select-none"
                     : "pointer-events-none"
                 }`}
               />
@@ -1209,7 +1616,10 @@ Example:
                 placeholder="Search history by Rx #, Patient Name, or ID..."
                 className="pl-9"
                 value={searchHistory}
-                onChange={(e) => setSearchHistory(e.target.value)}
+                onChange={(e) => {
+                  setSearchHistory(e.target.value);
+                  setHistoryPage(1);
+                }}
               />
             </div>
 
@@ -1285,14 +1695,24 @@ Example:
                     </div>
 
                     <div className="flex items-center justify-between pt-2 border-t text-xs">
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        className="h-7 text-xs text-primary"
-                        onClick={() => setPreviewRx(rx)}
-                      >
-                        <Eye className="mr-1 h-3.5 w-3.5" /> View
-                      </Button>
+                      <div className="flex items-center gap-1">
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="h-7 px-2 text-xs text-primary"
+                          onClick={() => setPreviewRx(rx)}
+                        >
+                          <Eye className="mr-1 h-3.5 w-3.5" /> View
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="h-7 px-2 text-xs text-amber-700 hover:text-amber-800 hover:bg-amber-50 dark:text-amber-400"
+                          onClick={() => handleStartEditRx(rx)}
+                        >
+                          <Pencil className="mr-1 h-3.5 w-3.5" /> Edit
+                        </Button>
+                      </div>
 
                       <div className="flex gap-1">
                         {(rx.image_url || rx.image_s3_key) && (
@@ -1336,8 +1756,118 @@ Example:
               </Button>
             </Card>
           )}
+
+          <PaginationControls
+            page={historyPage}
+            pageSize={historyPageSize}
+            totalItems={prescriptionsPagination?.total ?? prescriptions.length}
+            totalPages={prescriptionsPagination?.pages}
+            onPageChange={setHistoryPage}
+            onPageSizeChange={(nextSize) => {
+              setHistoryPageSize(nextSize);
+              setHistoryPage(1);
+            }}
+            itemLabel="prescriptions"
+          />
         </div>
       )}
+
+      {/* ============================================================== */}
+      {/* MODAL: QUICK ADD NEW PATIENT                                    */}
+      {/* ============================================================== */}
+      <Dialog
+        open={showQuickAddPatient}
+        onOpenChange={(open) => !quickAddPatientMutation.isPending && setShowQuickAddPatient(open)}
+      >
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <UserPlus className="h-5 w-5 text-primary" /> Quick Add New Patient
+            </DialogTitle>
+            <DialogDescription>
+              Register a walk-in or new patient right here and automatically select them on the Prescription Pad.
+            </DialogDescription>
+          </DialogHeader>
+          <form
+            className="space-y-3"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!quickPatient.name.trim()) {
+                toast.error("Please enter patient name");
+                return;
+              }
+              quickAddPatientMutation.mutate();
+            }}
+          >
+            <div>
+              <label className="text-xs font-semibold text-muted-foreground block mb-1">Full Name *</label>
+              <Input
+                required
+                placeholder="Patient full name"
+                value={quickPatient.name}
+                onChange={(e) => setQuickPatient({ ...quickPatient, name: e.target.value })}
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="text-xs font-semibold text-muted-foreground block mb-1">Mobile Number</label>
+                <Input
+                  placeholder="10-digit mobile"
+                  value={quickPatient.phone}
+                  onChange={(e) => setQuickPatient({ ...quickPatient, phone: e.target.value })}
+                />
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-muted-foreground block mb-1">Age (Years)</label>
+                <Input
+                  type="number"
+                  min={0}
+                  max={130}
+                  placeholder="e.g. 32"
+                  value={quickPatient.age}
+                  onChange={(e) => setQuickPatient({ ...quickPatient, age: e.target.value })}
+                />
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="text-xs font-semibold text-muted-foreground block mb-1">Gender</label>
+                <select
+                  value={quickPatient.gender}
+                  onChange={(e) => setQuickPatient({ ...quickPatient, gender: e.target.value })}
+                  className="w-full h-9 rounded-md border border-input bg-background px-3 text-sm"
+                >
+                  <option value="">Select</option>
+                  <option value="M">Male (M)</option>
+                  <option value="F">Female (F)</option>
+                </select>
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-muted-foreground block mb-1">Email (Optional)</label>
+                <Input
+                  type="email"
+                  placeholder="email@example.com"
+                  value={quickPatient.email}
+                  onChange={(e) => setQuickPatient({ ...quickPatient, email: e.target.value })}
+                />
+              </div>
+            </div>
+            <DialogFooter className="pt-2">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={quickAddPatientMutation.isPending}
+                onClick={() => setShowQuickAddPatient(false)}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" disabled={quickAddPatientMutation.isPending}>
+                {quickAddPatientMutation.isPending ? "Adding..." : "Add & Select Patient"}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
 
       {/* ============================================================== */}
       {/* MODAL: FULLSCREEN PRESCRIPTION PREVIEW                          */}
@@ -1379,7 +1909,16 @@ Example:
               )}
 
               {/* Actions */}
-              <div className="flex items-center justify-end gap-2 pt-2 border-t">
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="text-amber-700 border-amber-300 hover:bg-amber-50 dark:text-amber-300"
+                  onClick={() => handleStartEditRx(previewRx)}
+                >
+                  <Pencil className="mr-1.5 h-4 w-4" /> Edit on Pad
+                </Button>
+
                 {(previewRx.image_url || previewRx.image_s3_key) && (
                   <Button
                     size="sm"

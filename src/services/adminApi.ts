@@ -71,7 +71,9 @@ export interface AppointmentDto {
   totalAmount?: number;
   amount?: number;
   payment_status?: "pending" | "paid" | "failed" | "refunded";
-  paymentMethod?: "online" | "offline" | string;
+  paymentMethod?: "online" | "offline" | "cash" | "upi" | "card" | string;
+  paidAt?: string;
+  paymentNotes?: string;
   concern?: string;
   customConcern?: string;
   reason?: string;
@@ -169,6 +171,12 @@ export interface PrescriptionDto {
   medicines: PrescriptionMedicineDto[];
   advice?: PrescriptionAdviceDto;
   notes?: string;
+  canvas_strokes?: Array<{
+    color: string;
+    baseWidth: number;
+    pointerType: string;
+    points: Array<{ x: number; y: number; pressure: number }>;
+  }>;
   pdf_url?: string;
   pdf_s3_key?: string;
   image_url?: string;
@@ -427,15 +435,16 @@ export interface LoginResult {
   user: AdminUser;
 }
 
-function unwrapList<T>(res: ApiResponse<T[]> | { data?: { data?: T[]; pagination?: PaginationMeta; [key: string]: unknown } | T[] }): ListResult<T> {
+function unwrapList<T>(res: ApiResponse<T[]> | { data?: { data?: T[]; pagination?: PaginationMeta; [key: string]: unknown } | T[]; pagination?: PaginationMeta }): ListResult<T> {
+  const topPagination = (res as any)?.pagination;
   const payload = (res as any)?.data !== undefined ? (res as any).data : res;
   if (Array.isArray(payload)) {
-    return { data: payload };
+    return { data: payload, pagination: topPagination };
   }
   if (payload && Array.isArray((payload as any).data)) {
-    return { data: (payload as any).data, pagination: (payload as any).pagination };
+    return { data: (payload as any).data, pagination: (payload as any).pagination || topPagination };
   }
-  return { data: [] };
+  return { data: [], pagination: topPagination };
 }
 
 export const authApi = {
@@ -481,12 +490,37 @@ export const dashboardApi = {
 
 export const appointmentsApi = {
   list: async (params?: ListParams) => unwrapList<AppointmentDto>(await httpClient.get("/admin/appointments", { params })),
+  createWalkin: async (payload: {
+    name: string;
+    phone: string;
+    age?: number;
+    gender?: string;
+    email?: string;
+    concern?: string;
+    amount?: number;
+    paymentMethod?: "cash" | "upi" | "card" | "offline" | "online";
+    paymentStatus?: "pending" | "paid";
+    paymentNotes?: string;
+    appointmentDate?: string;
+    appointmentTime?: string;
+  }) =>
+    (await httpClient.post<{ appointment: AppointmentDto; patient: PatientDto; isNewPatient: boolean }>("/admin/appointments/walkin", payload)).data,
   updateStatus: async (id: string, status: string) =>
     (await httpClient.patch<AppointmentDto>(`/admin/appointments/${id}/status`, { status })).data,
   cancel: async (id: string, reason?: string) =>
     (await httpClient.patch<AppointmentDto>(`/admin/appointments/${id}/cancel`, { reason })).data,
   complete: async (id: string) => (await httpClient.patch<AppointmentDto>(`/admin/appointments/${id}/complete`)).data,
   missed: async (id: string) => (await httpClient.patch<AppointmentDto>(`/admin/appointments/${id}/missed`)).data,
+  updatePaymentStatus: async (
+    id: string,
+    payload: {
+      payment_status: "pending" | "paid" | "failed" | "refunded";
+      paymentMethod?: string;
+      amount?: number;
+      paymentNotes?: string;
+      confirmAppointment?: boolean;
+    },
+  ) => (await httpClient.patch<AppointmentDto>(`/admin/appointments/${id}/payment-status`, payload)).data,
   delete: async (id: string) => (await httpClient.delete<{ success: boolean; message: string }>(`/admin/appointments/${id}`)).data,
   exportExcel: async (params?: { format?: "xlsx" | "csv"; status?: string; startDate?: string; endDate?: string }) =>
     (await httpClient.get<{ success: boolean; message: string; data: { downloadUrl: string; filename: string; s3Key: string; count: number } }>("/admin/appointments/export/excel", { params })).data,
@@ -509,6 +543,7 @@ export const slotsApi = {
 
 export const patientsApi = {
   list: async (params?: ListParams) => unwrapList<PatientDto>(await httpClient.get("/admin/patients", { params })),
+  getById: async (id: string) => (await httpClient.get<PatientDto>(`/admin/patients/${encodeURIComponent(id)}`)).data,
   create: async (data: Partial<PatientDto>) => (await httpClient.post<PatientDto>("/admin/patients", data)).data,
   createFamily: async (data: any) => (await httpClient.post<{ success: boolean; data: any }>("/admin/patients/family", data)).data,
   bulkImport: async (patients: any[]) => (await httpClient.post<{ success: boolean; data: any }>("/admin/patients/bulk-import", { patients })).data,

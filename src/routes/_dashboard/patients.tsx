@@ -21,6 +21,7 @@ import {
   Pencil,
   Plus,
   Printer,
+  QrCode,
   Search,
   Trash2,
   Upload,
@@ -49,6 +50,8 @@ import {
 } from "@/services/adminApi";
 import { formatDate, getAddressText, getAge } from "@/lib/format";
 import { getAssetUrl } from "@/utils/httpsclient";
+import { PaginationControls } from "@/components/clinic/PaginationControls";
+import { ClinicQrDialog } from "@/components/clinic/ClinicQrDialog";
 
 interface FamilyMemberInput {
   id: string;
@@ -844,7 +847,7 @@ function PatientDetailPage({
           <Button
             size="sm"
             variant="outline"
-            onClick={() => navigate({ to: "/prescriptions" })}
+            onClick={() => navigate({ to: "/prescriptions", search: { patientId: patient._id || patient.patientId } as any })}
             className="font-medium"
           >
             <PenTool className="mr-1.5 h-4 w-4 text-primary" /> Open Prescription Pad
@@ -1172,7 +1175,7 @@ function PatientDetailPage({
             <h3 className="text-base font-semibold text-foreground">Prescription History ({prescriptions.length})</h3>
             <Button
               size="sm"
-              onClick={() => navigate({ to: "/prescriptions" })}
+              onClick={() => navigate({ to: "/prescriptions", search: { patientId: patient._id || patient.patientId } as any })}
             >
               <PenTool className="mr-1.5 h-4 w-4" /> Write New Prescription
             </Button>
@@ -1243,7 +1246,7 @@ function PatientDetailPage({
               <Button
                 size="sm"
                 className="mt-3"
-                onClick={() => navigate({ to: "/prescriptions" })}
+                onClick={() => navigate({ to: "/prescriptions", search: { patientId: patient._id || patient.patientId } as any })}
               >
                 <PenTool className="mr-1.5 h-4 w-4" /> Open Pad & Prescribe
               </Button>
@@ -1372,11 +1375,18 @@ export const Route = createFileRoute("/_dashboard/patients")({
 function PatientsPage() {
   const queryClient = useQueryClient();
   const [search, setSearch] = useState("");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
   const [selectedPatient, setSelectedPatient] = useState<PatientDto | null>(null);
   const [editingPatient, setEditingPatient] = useState<PatientDto | null>(null);
   const [showAddForm, setShowAddForm] = useState(false);
-  const patientsQuery = useQuery({ queryKey: ["patients", search], queryFn: () => patientsApi.list({ search, limit: 50 }) });
+  const [showQrDialog, setShowQrDialog] = useState(false);
+  const patientsQuery = useQuery({
+    queryKey: ["patients", search, page, pageSize],
+    queryFn: () => patientsApi.list({ search, page, limit: pageSize }),
+  });
   const patients = patientsQuery.data?.data || [];
+  const pagination = patientsQuery.data?.pagination;
   const familyGroups = patients.reduce<Record<string, PatientDto[]>>((acc, patient) => {
     if (patient.family_group) acc[patient.family_group] = [...(acc[patient.family_group] || []), patient];
     return acc;
@@ -1627,7 +1637,14 @@ function PatientsPage() {
           <h1 className="text-2xl font-bold">Patient Management</h1>
           <p className="text-sm text-muted-foreground">{patientsQuery.data?.pagination?.total || patients.length} registered patients</p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => setShowQrDialog(true)}
+          >
+            <QrCode className="mr-1.5 h-4 w-4" /> Clinic QR Check-In
+          </Button>
           <Button
             size="sm"
             variant="outline"
@@ -1671,7 +1688,15 @@ function PatientsPage() {
 
       <div className="relative">
         <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-        <Input placeholder="Search by name, ID, email, or phone..." className="pl-9" value={search} onChange={(event) => setSearch(event.target.value)} />
+        <Input
+          placeholder="Search by name, ID, email, or phone..."
+          className="pl-9"
+          value={search}
+          onChange={(event) => {
+            setSearch(event.target.value);
+            setPage(1);
+          }}
+        />
       </div>
 
       <Card>
@@ -1716,6 +1741,21 @@ function PatientsPage() {
           </div>
         </CardContent>
       </Card>
+
+      <PaginationControls
+        page={page}
+        pageSize={pageSize}
+        totalItems={pagination?.total ?? patients.length}
+        totalPages={pagination?.pages}
+        onPageChange={setPage}
+        onPageSizeChange={(nextSize) => {
+          setPageSize(nextSize);
+          setPage(1);
+        }}
+        itemLabel="patients"
+      />
+
+      <ClinicQrDialog open={showQrDialog} onOpenChange={setShowQrDialog} />
 
       <Dialog open={showAddForm} onOpenChange={setShowAddForm}>
         <DialogContent className="max-h-[85vh] max-w-3xl overflow-y-auto">
