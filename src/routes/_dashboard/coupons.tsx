@@ -47,9 +47,12 @@ import {
 } from "@/components/ui/table";
 import {
   couponsApi,
+  productsApi,
   type CouponDto,
   type CouponUsageDto,
+  type ProductDto,
 } from "@/services/adminApi";
+import { Checkbox } from "@/components/ui/checkbox";
 
 export const Route = createFileRoute("/_dashboard/coupons")({
   component: CouponsPage,
@@ -67,6 +70,7 @@ interface CouponFormData {
   startDate: string;
   endDate: string;
   active: boolean;
+  applicableProducts: string[];
 }
 
 const defaultFormData: CouponFormData = {
@@ -81,14 +85,17 @@ const defaultFormData: CouponFormData = {
   startDate: new Date().toISOString().split("T")[0],
   endDate: "",
   active: true,
+  applicableProducts: [],
 };
 
 function CouponsPage() {
   const queryClient = useQueryClient();
   const [search, setSearch] = useState("");
+  const [productSearch, setProductSearch] = useState("");
   const [editing, setEditing] = useState<CouponDto | null>(null);
   const [showForm, setShowForm] = useState(false);
   const [formData, setFormData] = useState<CouponFormData>(defaultFormData);
+  const [productScope, setProductScope] = useState<"all" | "specific">("all");
 
   // Usage dialog state
   const [viewingUsageCoupon, setViewingUsageCoupon] = useState<CouponDto | null>(null);
@@ -101,8 +108,24 @@ function CouponsPage() {
   });
   const coupons = couponsQuery.data?.data || [];
 
+  const productsQuery = useQuery({
+    queryKey: ["products", "coupon-scope"],
+    queryFn: () => productsApi.list({ limit: 100 }),
+  });
+  const allProducts = productsQuery.data?.data || [];
+
+  const filteredProducts = allProducts.filter((p) => {
+    const term = productSearch.trim().toLowerCase();
+    if (!term) return true;
+    return p.name.toLowerCase().includes(term) || p.slug.toLowerCase().includes(term);
+  });
+
   const saveMutation = useMutation({
     mutationFn: async (data: CouponFormData) => {
+      if (productScope === "specific" && data.applicableProducts.length === 0) {
+        throw new Error("Please select at least one product or switch scope to All Products");
+      }
+
       const payload: Partial<CouponDto> = {
         code: data.code.toUpperCase().trim(),
         description: data.description.trim(),
@@ -115,6 +138,7 @@ function CouponsPage() {
         startDate: data.startDate || new Date().toISOString(),
         endDate: data.endDate ? new Date(data.endDate).toISOString() : null,
         active: Boolean(data.active),
+        applicableProducts: productScope === "specific" ? data.applicableProducts : [],
       };
 
       if (editing) {
@@ -162,8 +186,13 @@ function CouponsPage() {
   });
 
   const openForm = (coupon?: CouponDto) => {
+    setProductSearch("");
     if (coupon) {
+      const productIds = (coupon.applicableProducts || [])
+        .map((p) => (typeof p === "string" ? p : p?._id))
+        .filter((id): id is string => Boolean(id));
       setEditing(coupon);
+      setProductScope(productIds.length > 0 ? "specific" : "all");
       setFormData({
         code: coupon.code,
         description: coupon.description || "",
@@ -176,12 +205,26 @@ function CouponsPage() {
         startDate: coupon.startDate ? new Date(coupon.startDate).toISOString().split("T")[0] : "",
         endDate: coupon.endDate ? new Date(coupon.endDate).toISOString().split("T")[0] : "",
         active: coupon.active,
+        applicableProducts: productIds,
       });
     } else {
       setEditing(null);
+      setProductScope("all");
       setFormData(defaultFormData);
     }
     setShowForm(true);
+  };
+
+  const toggleApplicableProduct = (productId: string) => {
+    setFormData((prev) => {
+      const exists = prev.applicableProducts.includes(productId);
+      return {
+        ...prev,
+        applicableProducts: exists
+          ? prev.applicableProducts.filter((id) => id !== productId)
+          : [...prev.applicableProducts, productId],
+      };
+    });
   };
 
   const openUsageDialog = async (coupon: CouponDto) => {
@@ -242,6 +285,7 @@ function CouponsPage() {
             <TableHeader>
               <TableRow>
                 <TableHead>Code & Description</TableHead>
+                <TableHead>Applies To</TableHead>
                 <TableHead>Discount</TableHead>
                 <TableHead>Min. Order</TableHead>
                 <TableHead>Customer Limit</TableHead>
@@ -254,19 +298,28 @@ function CouponsPage() {
             <TableBody>
               {couponsQuery.isLoading ? (
                 <TableRow>
-                  <TableCell colSpan={8} className="text-center py-10 text-muted-foreground">
+                  <TableCell colSpan={9} className="text-center py-10 text-muted-foreground">
                     Loading coupons...
                   </TableCell>
                 </TableRow>
               ) : coupons.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={8} className="text-center py-10 text-muted-foreground">
+                  <TableCell colSpan={9} className="text-center py-10 text-muted-foreground">
                     No coupons found. Click "Add Coupon" to create your first discount code.
                   </TableCell>
                 </TableRow>
               ) : (
                 coupons.map((coupon) => {
                   const isExpired = Boolean(coupon.endDate && new Date(coupon.endDate) < new Date());
+                  const scopedProducts = (coupon.applicableProducts || []).filter(Boolean);
+                  const scopedNames = scopedProducts
+                    .map((p) => {
+                      if (typeof p === "string") {
+                        return allProducts.find((ap) => ap._id === p)?.name || "Selected Product";
+                      }
+                      return p.name;
+                    })
+                    .filter(Boolean);
                   return (
                     <TableRow key={coupon._id}>
                       <TableCell>
@@ -277,6 +330,22 @@ function CouponsPage() {
                           <p className="text-xs text-muted-foreground mt-1 line-clamp-1">
                             {coupon.description}
                           </p>
+                        )}
+                      </TableCell>
+                      <TableCell>
+                        {scopedProducts.length === 0 ? (
+                          <Badge variant="secondary" className="text-xs font-medium">
+                            All Products
+                          </Badge>
+                        ) : (
+                          <div className="space-y-1 max-w-[180px]">
+                            <Badge variant="outline" className="text-xs font-medium border-primary/40 text-primary">
+                              {scopedProducts.length === 1 ? "Single Product" : `${scopedProducts.length} Products`}
+                            </Badge>
+                            <p className="text-xs text-muted-foreground line-clamp-2" title={scopedNames.join(", ")}>
+                              {scopedNames.join(", ")}
+                            </p>
+                          </div>
                         )}
                       </TableCell>
                       <TableCell>
@@ -531,6 +600,80 @@ function CouponsPage() {
                   onChange={(e) => setFormData({ ...formData, endDate: e.target.value })}
                 />
               </div>
+            </div>
+
+            {/* Applicable Products Scope */}
+            <div className="space-y-3 rounded-lg border p-3.5 bg-muted/20">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <Label className="text-sm font-semibold">Product Applicability</Label>
+                  <p className="text-xs text-muted-foreground">
+                    Apply to all products or restrict to specific product(s) (works in both single &amp; multi-product carts).
+                  </p>
+                </div>
+                <Select
+                  value={productScope}
+                  onValueChange={(val: "all" | "specific") => {
+                    setProductScope(val);
+                    if (val === "all") {
+                      setFormData((prev) => ({ ...prev, applicableProducts: [] }));
+                    }
+                  }}
+                >
+                  <SelectTrigger className="w-full sm:w-44 h-9">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All Products</SelectItem>
+                    <SelectItem value="specific">Specific Product(s)</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+
+              {productScope === "specific" && (
+                <div className="space-y-2 pt-1">
+                  <div className="relative">
+                    <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
+                    <Input
+                      value={productSearch}
+                      onChange={(e) => setProductSearch(e.target.value)}
+                      placeholder="Filter products..."
+                      className="pl-8 h-8 text-xs"
+                    />
+                  </div>
+                  <div className="max-h-44 overflow-y-auto rounded-md border bg-background divide-y">
+                    {productsQuery.isLoading ? (
+                      <div className="p-3 text-center text-xs text-muted-foreground">Loading products...</div>
+                    ) : filteredProducts.length === 0 ? (
+                      <div className="p-3 text-center text-xs text-muted-foreground">No products match your search.</div>
+                    ) : (
+                      filteredProducts.map((product: ProductDto) => {
+                        const checked = formData.applicableProducts.includes(product._id);
+                        return (
+                          <label
+                            key={product._id}
+                            className="flex items-center justify-between gap-3 px-3 py-2 text-xs cursor-pointer hover:bg-muted/40"
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <Checkbox
+                                checked={checked}
+                                onCheckedChange={() => toggleApplicableProduct(product._id)}
+                              />
+                              <span className="font-medium truncate">{product.name}</span>
+                            </div>
+                            <span className="text-muted-foreground shrink-0">₹{product.price}</span>
+                          </label>
+                        );
+                      })
+                    )}
+                  </div>
+                  <p className="text-[11px] text-muted-foreground">
+                    Selected: <span className="font-semibold text-foreground">{formData.applicableProducts.length}</span>{" "}
+                    {formData.applicableProducts.length === 1 ? "product" : "products"}
+                    {formData.applicableProducts.length > 0 && " — discount applies only to selected product(s)."}
+                  </p>
+                </div>
+              )}
             </div>
 
             {/* Description */}

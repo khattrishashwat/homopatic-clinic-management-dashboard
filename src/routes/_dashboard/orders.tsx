@@ -327,16 +327,34 @@ function OrdersPage() {
                     </td>
                   </tr>
                 )}
+                {ordersQuery.isError && (
+                  <tr>
+                    <td colSpan={9} className="px-4 py-10 text-center">
+                      <p className="text-sm font-medium text-destructive">
+                        {(ordersQuery.error as any)?.message || "Failed to load orders from server"}
+                      </p>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="mt-3"
+                        onClick={() => ordersQuery.refetch()}
+                      >
+                        Retry
+                      </Button>
+                    </td>
+                  </tr>
+                )}
                 {orders.map((order) => {
-                  const isPaid = order.payment_status === "completed" || order.payment_status === "paid";
-                  const isDispatched = order.order_status === "shipped" || order.order_status === "dispatched";
+                  const orderItems = (order.items || []).filter(Boolean);
+                  const orderDate = order.created_at || (order as any).createdAt;
+                  const orderTotal = order.total ?? (order as any).totalAmount ?? 0;
                   return (
                     <tr key={order._id} className="border-b hover:bg-muted/30 transition-colors">
                       <td className="px-4 py-3 font-mono text-xs font-semibold whitespace-nowrap">
-                        {order.order_number}
+                        {order.order_number || order._id?.slice(-8)?.toUpperCase() || "-"}
                       </td>
                       <td className="px-4 py-3">
-                        <div className="font-medium text-foreground">{order.customer_name}</div>
+                        <div className="font-medium text-foreground">{order.customer_name || "Customer"}</div>
                         {order.customer_phone && (
                           <div className="text-xs text-muted-foreground">{order.customer_phone}</div>
                         )}
@@ -345,7 +363,9 @@ function OrdersPage() {
                         )}
                       </td>
                       <td className="px-4 py-3 text-muted-foreground max-w-xs truncate">
-                        {(order.items || []).map((item) => item.product?.name || "Product").join(", ") || "-"}
+                        {orderItems
+                          .map((item: any) => item?.product?.name || item?.name || item?.productName || "Product")
+                          .join(", ") || "-"}
                       </td>
                       <td className="px-4 py-3 whitespace-nowrap">
                         {order.coupon_code ? (
@@ -366,16 +386,16 @@ function OrdersPage() {
                         )}
                       </td>
                       <td className="px-4 py-3 font-semibold whitespace-nowrap text-foreground">
-                        {formatCurrency(order.total)}
+                        {formatCurrency(orderTotal)}
                       </td>
                       <td className="px-4 py-3 whitespace-nowrap">
-                        <StatusBadge status={order.order_status} />
+                        <StatusBadge status={order.order_status || "pending"} />
                       </td>
                       <td className="px-4 py-3 whitespace-nowrap">
-                        <StatusBadge status={order.payment_status} />
+                        <StatusBadge status={order.payment_status || "pending"} />
                       </td>
                       <td className="px-4 py-3 text-muted-foreground whitespace-nowrap">
-                        {formatDate(order.created_at)}
+                        {formatDate(orderDate)}
                       </td>
                       <td className="px-4 py-3 whitespace-nowrap">
                         <div className="flex items-center gap-1.5">
@@ -404,7 +424,7 @@ function OrdersPage() {
                     </tr>
                   );
                 })}
-                {!ordersQuery.isLoading && orders.length === 0 && (
+                {!ordersQuery.isLoading && !ordersQuery.isError && orders.length === 0 && (
                   <tr>
                     <td colSpan={9} className="px-4 py-12 text-center text-muted-foreground">
                       No orders found matching your filters
@@ -504,10 +524,10 @@ function OrdersPage() {
                   <span className="text-xs font-medium text-muted-foreground">Price × Qty</span>
                 </div>
                 <div className="divide-y divide-border text-sm">
-                  {(viewingOrder.items || []).map((item, idx) => (
+                  {(viewingOrder.items || []).filter(Boolean).map((item: any, idx) => (
                     <div key={idx} className="p-3.5 flex items-center justify-between">
                       <div className="flex items-center gap-3">
-                        {item.product?.image && (
+                        {item?.product?.image && (
                           <img
                             src={item.product.image}
                             alt={item.product?.name || "Product"}
@@ -515,14 +535,16 @@ function OrdersPage() {
                           />
                         )}
                         <div>
-                          <p className="font-medium text-foreground">{item.product?.name || "Homoeopathic Medicine"}</p>
+                          <p className="font-medium text-foreground">
+                            {item?.product?.name || item?.name || item?.productName || "Homoeopathic Medicine"}
+                          </p>
                           <p className="text-xs text-muted-foreground">
-                            {formatCurrency(item.price)} × {item.quantity}
+                            {formatCurrency(item?.price || 0)} × {item?.quantity || 1}
                           </p>
                         </div>
                       </div>
                       <div className="font-semibold text-foreground">
-                        {formatCurrency(item.price * item.quantity)}
+                        {formatCurrency((item?.price || 0) * (item?.quantity || 1))}
                       </div>
                     </div>
                   ))}
