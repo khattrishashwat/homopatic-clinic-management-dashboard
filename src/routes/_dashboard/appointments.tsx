@@ -62,6 +62,7 @@ function AppointmentsPage() {
     paymentStatus: "paid" as "paid" | "pending",
     paymentMethod: "cash" as "cash" | "upi" | "card" | "offline",
     paymentNotes: "",
+    whatsappOptIn: true,
   });
   const [isExporting, setIsExporting] = useState(false);
 
@@ -213,6 +214,7 @@ function AppointmentsPage() {
         paymentStatus: walkinForm.paymentStatus,
         paymentMethod: walkinForm.paymentMethod,
         paymentNotes: walkinForm.paymentNotes.trim() || undefined,
+        whatsappOptIn: walkinForm.whatsappOptIn,
       }),
     onSuccess: (res: any) => {
       const patient = res?.patient || res?.data?.patient;
@@ -230,6 +232,7 @@ function AppointmentsPage() {
         paymentStatus: "paid",
         paymentMethod: "cash",
         paymentNotes: "",
+        whatsappOptIn: true,
       });
       queryClient.invalidateQueries({ queryKey: ["appointments"] });
       queryClient.invalidateQueries({ queryKey: ["patients"] });
@@ -1239,6 +1242,16 @@ function AppointmentsPage() {
                 onChange={(e) => setWalkinForm({ ...walkinForm, paymentNotes: e.target.value })}
               />
             </div>
+
+            <label className="flex items-center gap-2 text-xs text-muted-foreground cursor-pointer">
+              <input
+                type="checkbox"
+                checked={walkinForm.whatsappOptIn}
+                onChange={(e) => setWalkinForm({ ...walkinForm, whatsappOptIn: e.target.checked })}
+                className="h-4 w-4 rounded border-input"
+              />
+              <span>Send MD&apos;s Homoeopathy Patient ID on WhatsApp (for new patient)</span>
+            </label>
 
             <DialogFooter className="pt-2">
               <Button

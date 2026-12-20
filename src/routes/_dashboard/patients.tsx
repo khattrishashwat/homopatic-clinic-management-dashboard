@@ -1425,6 +1425,7 @@ function PatientsPage() {
         phone: String(formData.get("phone") || ""),
         email: String(formData.get("email") || ""),
         address: { street: String(formData.get("address") || "") },
+        whatsappOptIn: formData.get("whatsappOptIn") === "on",
       }),
     onSuccess: (res: any) => {
       const patientId = res?.patientId || res?.data?.patientId;
@@ -1823,6 +1824,14 @@ function PatientsPage() {
                   <div className="col-span-2">
                     <label className="text-sm font-medium">Address</label>
                     <Input name="address" placeholder="Address" />
+                  </div>
+
+                  {/* 8. WhatsApp Patient ID notification */}
+                  <div className="col-span-2">
+                    <label className="flex items-center gap-2 text-xs text-muted-foreground cursor-pointer">
+                      <input type="checkbox" name="whatsappOptIn" defaultChecked className="h-4 w-4 rounded border-input" />
+                      <span>Send MD&apos;s Homoeopathy Patient ID on WhatsApp to this patient</span>
+                    </label>
                   </div>
                 </div>
 

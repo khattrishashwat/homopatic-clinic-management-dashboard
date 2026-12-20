@@ -105,6 +105,7 @@ export interface PatientDto {
   notes?: string;
   relationship?: string;
   active?: boolean;
+  whatsappOptIn?: boolean;
   created_at?: string;
   updated_at?: string;
 }
@@ -503,6 +504,7 @@ export const appointmentsApi = {
     paymentNotes?: string;
     appointmentDate?: string;
     appointmentTime?: string;
+    whatsappOptIn?: boolean;
   }) =>
     (await httpClient.post<{ appointment: AppointmentDto; patient: PatientDto; isNewPatient: boolean }>("/admin/appointments/walkin", payload)).data,
   updateStatus: async (id: string, status: string) =>
