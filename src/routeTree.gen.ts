@@ -18,6 +18,8 @@ import { Route as DashboardFaqsRouteImport } from './routes/_dashboard/faqs'
 import { Route as DashboardChatbotRouteImport } from './routes/_dashboard/chatbot'
 import { Route as DashboardReviewsRouteImport } from './routes/_dashboard/reviews'
 import { Route as DashboardCouponsRouteImport } from './routes/_dashboard/coupons'
+import { Route as DashboardInquiriesRouteImport } from './routes/_dashboard/inquiries'
+import { Route as DashboardOpdRouteImport } from './routes/_dashboard/opd'
 
 const LoginRoute = LoginRouteImport.update({
   id: '/login',
@@ -113,6 +115,16 @@ const DashboardCouponsRoute = DashboardCouponsRouteImport.update({
   path: '/coupons',
   getParentRoute: () => DashboardRoute,
 } as any)
+const DashboardInquiriesRoute = DashboardInquiriesRouteImport.update({
+  id: '/inquiries',
+  path: '/inquiries',
+  getParentRoute: () => DashboardRoute,
+} as any)
+const DashboardOpdRoute = DashboardOpdRouteImport.update({
+  id: '/opd',
+  path: '/opd',
+  getParentRoute: () => DashboardRoute,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof DashboardIndexRoute
@@ -133,6 +145,8 @@ export interface FileRoutesByFullPath {
   '/chatbot': typeof DashboardChatbotRoute
   '/reviews': typeof DashboardReviewsRoute
   '/coupons': typeof DashboardCouponsRoute
+  '/inquiries': typeof DashboardInquiriesRoute
+  '/opd': typeof DashboardOpdRoute
 }
 export interface FileRoutesByTo {
   '/login': typeof LoginRoute
@@ -152,6 +166,8 @@ export interface FileRoutesByTo {
   '/chatbot': typeof DashboardChatbotRoute
   '/reviews': typeof DashboardReviewsRoute
   '/coupons': typeof DashboardCouponsRoute
+  '/inquiries': typeof DashboardInquiriesRoute
+  '/opd': typeof DashboardOpdRoute
   '/': typeof DashboardIndexRoute
 }
 export interface FileRoutesById {
@@ -174,6 +190,8 @@ export interface FileRoutesById {
   '/_dashboard/chatbot': typeof DashboardChatbotRoute
   '/_dashboard/reviews': typeof DashboardReviewsRoute
   '/_dashboard/coupons': typeof DashboardCouponsRoute
+  '/_dashboard/inquiries': typeof DashboardInquiriesRoute
+  '/_dashboard/opd': typeof DashboardOpdRoute
   '/_dashboard/': typeof DashboardIndexRoute
 }
 export interface FileRouteTypes {
@@ -197,6 +215,8 @@ export interface FileRouteTypes {
     | '/chatbot'
     | '/reviews'
     | '/coupons'
+    | '/inquiries'
+    | '/opd'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/login'
@@ -216,6 +236,8 @@ export interface FileRouteTypes {
     | '/chatbot'
     | '/reviews'
     | '/coupons'
+    | '/inquiries'
+    | '/opd'
     | '/'
   id:
     | '__root__'
@@ -237,6 +259,8 @@ export interface FileRouteTypes {
     | '/_dashboard/chatbot'
     | '/_dashboard/reviews'
     | '/_dashboard/coupons'
+    | '/_dashboard/inquiries'
+    | '/_dashboard/opd'
     | '/_dashboard/'
   fileRoutesById: FileRoutesById
 }
@@ -380,6 +404,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof DashboardCouponsRouteImport
       parentRoute: typeof DashboardRoute
     }
+    '/_dashboard/inquiries': {
+      id: '/_dashboard/inquiries'
+      path: '/inquiries'
+      fullPath: '/inquiries'
+      preLoaderRoute: typeof DashboardInquiriesRouteImport
+      parentRoute: typeof DashboardRoute
+    }
+    '/_dashboard/opd': {
+      id: '/_dashboard/opd'
+      path: '/opd'
+      fullPath: '/opd'
+      preLoaderRoute: typeof DashboardOpdRouteImport
+      parentRoute: typeof DashboardRoute
+    }
   }
 }
 
@@ -400,6 +438,8 @@ interface DashboardRouteChildren {
   DashboardChatbotRoute: typeof DashboardChatbotRoute
   DashboardReviewsRoute: typeof DashboardReviewsRoute
   DashboardCouponsRoute: typeof DashboardCouponsRoute
+  DashboardInquiriesRoute: typeof DashboardInquiriesRoute
+  DashboardOpdRoute: typeof DashboardOpdRoute
   DashboardIndexRoute: typeof DashboardIndexRoute
 }
 
@@ -420,6 +460,8 @@ const DashboardRouteChildren: DashboardRouteChildren = {
   DashboardChatbotRoute: DashboardChatbotRoute,
   DashboardReviewsRoute: DashboardReviewsRoute,
   DashboardCouponsRoute: DashboardCouponsRoute,
+  DashboardInquiriesRoute: DashboardInquiriesRoute,
+  DashboardOpdRoute: DashboardOpdRoute,
   DashboardIndexRoute: DashboardIndexRoute,
 }
 

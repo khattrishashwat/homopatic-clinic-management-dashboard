@@ -654,7 +654,7 @@ function PatientDetailPage({
   const navigate = useNavigate();
   const [patient, setPatient] = useState<PatientDto>(initialPatient);
   const [isEditing, setIsEditing] = useState(false);
-  const [activeTab, setActiveTab] = useState<"reports" | "info" | "prescriptions">("reports");
+  const [activeTab, setActiveTab] = useState<"timeline" | "reports" | "info" | "prescriptions">("timeline");
 
   useEffect(() => {
     setPatient(initialPatient);
@@ -709,6 +709,56 @@ function PatientDetailPage({
     : Array.isArray(prescriptionsData)
     ? prescriptionsData
     : [];
+
+  const profileQuery = useQuery({
+    queryKey: ["patient-profile-360", patient?._id],
+    queryFn: () => patientsApi.profile(patient._id) as Promise<any>,
+    enabled: Boolean(patient?._id),
+  });
+  const profile360 = profileQuery.data || {};
+  const profileAppointments: any[] = profile360.appointments || [];
+  const profileOrders: any[] = profile360.orders || [];
+  const profilePayments: any[] = profile360.payments || [];
+  const profileSummary = profile360.summary || {
+    totalVisits: profileAppointments.length,
+    totalOrders: profileOrders.length,
+    totalSpent: 0,
+  };
+
+  const timelineItems = [
+    ...profileAppointments.map((a) => ({
+      id: `apt_${a._id}`,
+      date: a.appointmentDate || a.createdAt,
+      kind: "Appointment",
+      title: `${a.concern || "Consultation"} (${(a.bookingType || a.consultation_type || "offline").toUpperCase()})`,
+      meta: `${a.visitType === "old" ? "Old Patient" : "New Patient"} • Status: ${a.status} • Payment: ${a.payment_status || "pending"}`,
+      amount: a.totalAmount ?? a.amount,
+    })),
+    ...prescriptions.map((rx) => ({
+      id: `rx_${rx._id}`,
+      date: rx.prescription_date || rx.created_at,
+      kind: "Prescription",
+      title: `Rx ${rx.prescriptionNumber || rx._id.slice(-6).toUpperCase()}`,
+      meta: `${(rx.medicines || []).length} medicine(s)${rx.advice?.follow_up ? ` • Follow-up: ${rx.advice.follow_up}` : ""}`,
+      amount: undefined,
+    })),
+    ...records.map((rec) => ({
+      id: `rec_${rec._id}`,
+      date: rec.record_date || rec.created_at,
+      kind: "Report",
+      title: rec.title || "Medical Report",
+      meta: rec.file_type || "Document",
+      amount: undefined,
+    })),
+    ...profileOrders.map((ord) => ({
+      id: `ord_${ord._id}`,
+      date: ord.created_at,
+      kind: "Medicine Order",
+      title: `Order #${ord.order_number}`,
+      meta: `${(ord.items || []).length} item(s) • ${ord.order_status} • Payment: ${ord.payment_status}`,
+      amount: ord.total,
+    })),
+  ].sort((a, b) => new Date(b.date || 0).getTime() - new Date(a.date || 0).getTime());
 
   // Safely parse medical history as an array regardless of whether it's stored as array, string, or comma-separated string
   const medicalHistoryList: string[] = Array.isArray(patient?.medical_history)
@@ -902,7 +952,10 @@ function PatientDetailPage({
 
       {/* Main Tabs */}
       <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as any)} className="w-full">
-        <TabsList className="grid w-full grid-cols-3 max-w-md">
+        <TabsList className="grid w-full grid-cols-4 max-w-2xl">
+          <TabsTrigger value="timeline" className="flex items-center gap-1.5 font-medium">
+            <Calendar className="h-4 w-4" /> 360° Timeline
+          </TabsTrigger>
           <TabsTrigger value="reports" className="flex items-center gap-1.5 font-medium">
             <ImageIcon className="h-4 w-4" /> Medical Reports ({records.length})
           </TabsTrigger>
@@ -913,6 +966,53 @@ function PatientDetailPage({
             <FileText className="h-4 w-4" /> Prescriptions ({prescriptions.length})
           </TabsTrigger>
         </TabsList>
+
+        <TabsContent value="timeline" className="mt-4 space-y-5">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <Card><CardContent className="p-4"><p className="text-xs text-muted-foreground">Total Visits</p><p className="text-xl font-bold">{profileSummary.totalVisits}</p></CardContent></Card>
+            <Card><CardContent className="p-4"><p className="text-xs text-muted-foreground">Prescriptions</p><p className="text-xl font-bold">{prescriptions.length}</p></CardContent></Card>
+            <Card><CardContent className="p-4"><p className="text-xs text-muted-foreground">Medicine Orders</p><p className="text-xl font-bold">{profileSummary.totalOrders}</p></CardContent></Card>
+            <Card><CardContent className="p-4"><p className="text-xs text-muted-foreground">Total Paid</p><p className="text-xl font-bold text-emerald-600">₹{Number(profileSummary.totalSpent || 0).toLocaleString("en-IN")}</p></CardContent></Card>
+          </div>
+
+          <Card>
+            <CardContent className="p-5 space-y-3">
+              <h3 className="text-base font-semibold">Unified 360° Patient History</h3>
+              {profileQuery.isLoading ? (
+                <p className="text-sm text-muted-foreground">Loading timeline...</p>
+              ) : timelineItems.length === 0 ? (
+                <p className="text-sm text-muted-foreground">No appointments, prescriptions, reports, or orders recorded yet.</p>
+              ) : (
+                <div className="space-y-2.5">
+                  {timelineItems.map((entry) => (
+                    <div key={entry.id} className="flex items-start justify-between gap-3 rounded-lg border bg-muted/30 p-3 text-sm">
+                      <div className="space-y-0.5">
+                        <div className="flex items-center gap-2">
+                          <span className="rounded bg-primary/10 px-2 py-0.5 text-[11px] font-semibold text-primary">
+                            {entry.kind}
+                          </span>
+                          <span className="font-semibold text-foreground">{entry.title}</span>
+                        </div>
+                        <p className="text-xs text-muted-foreground">{entry.meta}</p>
+                      </div>
+                      <div className="text-right text-xs shrink-0">
+                        <p className="text-muted-foreground">{entry.date ? formatDate(entry.date) : "-"}</p>
+                        {entry.amount !== undefined && (
+                          <p className="font-semibold text-foreground">₹{Number(entry.amount).toLocaleString("en-IN")}</p>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {profilePayments.length > 0 && (
+                <p className="text-xs text-muted-foreground pt-2 border-t">
+                  Total recorded payment transactions: {profilePayments.length}
+                </p>
+              )}
+            </CardContent>
+          </Card>
+        </TabsContent>
 
         {/* TAB 1: MEDICAL REPORTS & BULK IMAGE UPLOAD */}
         <TabsContent value="reports" className="mt-4 space-y-6">

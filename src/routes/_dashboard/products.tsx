@@ -60,6 +60,7 @@ function ProductsPage() {
   const [videoFile, setVideoFile] = useState<File | null>(null);
   const [videoPreview, setVideoPreview] = useState<string | null>(null);
   const [isExporting, setIsExporting] = useState(false);
+  const [stockFilter, setStockFilter] = useState<"all" | "low" | "out">("all");
   const [activeTab, setActiveTab] = useState("basic");
   const mainImageInputRef = useRef<HTMLInputElement>(null);
   const galleryInputRef = useRef<HTMLInputElement>(null);
@@ -67,9 +68,16 @@ function ProductsPage() {
 
   const productsQuery = useQuery({
     queryKey: ["products"],
-    queryFn: () => productsApi.list({ limit: 50 }),
+    queryFn: () => productsApi.list({ limit: 100 }),
   });
-  const products = productsQuery.data?.data || [];
+  const allProducts = productsQuery.data?.data || [];
+  const lowStockCount = allProducts.filter((p) => (p.stock || 0) <= 5).length;
+  const outOfStockCount = allProducts.filter((p) => (p.stock || 0) <= 0 || p.in_stock === false).length;
+  const products = allProducts.filter((p) => {
+    if (stockFilter === "low") return (p.stock || 0) <= 5;
+    if (stockFilter === "out") return (p.stock || 0) <= 0 || p.in_stock === false;
+    return true;
+  });
 
   // Fetch categories for dropdown
   const { data: categoriesData } = useQuery({
@@ -339,6 +347,20 @@ function ProductsPage() {
         </div>
       )}
 
+      {!productsQuery.isLoading && (
+        <div className="flex flex-wrap items-center gap-2">
+          <Button size="sm" variant={stockFilter === "all" ? "default" : "outline"} className="text-xs" onClick={() => setStockFilter("all")}>
+            All Products ({allProducts.length})
+          </Button>
+          <Button size="sm" variant={stockFilter === "low" ? "default" : "outline"} className="text-xs" onClick={() => setStockFilter("low")}>
+            Low Stock ≤ 5 ({lowStockCount})
+          </Button>
+          <Button size="sm" variant={stockFilter === "out" ? "default" : "outline"} className="text-xs" onClick={() => setStockFilter("out")}>
+            Out of Stock ({outOfStockCount})
+          </Button>
+        </div>
+      )}
+
       {!productsQuery.isLoading && products.length === 0 && (
         <div className="flex flex-col items-center justify-center py-12 text-center">
           <Package className="mb-4 h-12 w-12 text-muted-foreground" />
@@ -391,8 +413,13 @@ function ProductsPage() {
               )}
 
               <h3 className="font-semibold text-foreground line-clamp-2">{product.name}</h3>
-              <p className="mt-1 text-xs text-muted-foreground">
-                {getCategoryName(product.category)} · Stock: {product.stock || 0}
+              <p className="mt-1 text-xs text-muted-foreground flex items-center gap-2 flex-wrap">
+                <span>{getCategoryName(product.category)} · Stock: {product.stock || 0}</span>
+                {(product.stock || 0) <= 0 || product.in_stock === false ? (
+                  <span className="rounded-full bg-rose-100 text-rose-700 px-2 py-0.5 text-[10px] font-semibold">Out of Stock</span>
+                ) : (product.stock || 0) <= 5 ? (
+                  <span className="rounded-full bg-amber-100 text-amber-800 px-2 py-0.5 text-[10px] font-semibold">Low Stock</span>
+                ) : null}
               </p>
 
               {product.description && (

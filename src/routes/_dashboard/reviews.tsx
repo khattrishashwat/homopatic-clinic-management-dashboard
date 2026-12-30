@@ -18,6 +18,7 @@ import {
   Check,
   X,
   Package,
+  Upload,
 } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -94,6 +95,8 @@ function ReviewsPage() {
   const [search, setSearch] = useState<string>("");
   const [editing, setEditing] = useState<ReviewDto | null>(null);
   const [showForm, setShowForm] = useState(false);
+  const [showBulkDialog, setShowBulkDialog] = useState(false);
+  const [bulkText, setBulkText] = useState("");
 
   // Fetch products for filtering and assignment
   const productsQuery = useQuery({
@@ -187,6 +190,48 @@ function ReviewsPage() {
     },
   });
 
+  const bulkUploadMutation = useMutation({
+    mutationFn: async (rawInput: string) => {
+      const trimmed = rawInput.trim();
+      if (!trimmed) throw new Error("Please paste JSON array or lines of reviews");
+      let rows: Array<Record<string, unknown>>;
+      if (trimmed.startsWith("[")) {
+        const parsed = JSON.parse(trimmed);
+        if (!Array.isArray(parsed)) throw new Error("JSON must be an array");
+        rows = parsed;
+      } else {
+        rows = trimmed
+          .split("\n")
+          .map((line) => line.trim())
+          .filter(Boolean)
+          .map((line) => {
+            const [name, ratingRaw, message, relativeTime] = line.split("|").map((p) => p.trim());
+            return {
+              name: name || "Patient",
+              rating: Number(ratingRaw) || 5,
+              message: message || "",
+              relativeTime: relativeTime || "",
+              type: "google_review",
+              status: "approved",
+              approved: true,
+            };
+          })
+          .filter((r) => r.message);
+      }
+      if (!rows.length) throw new Error("No valid reviews parsed");
+      return reviewsApi.bulkUploadGoogleReviews(rows);
+    },
+    onSuccess: (res: any) => {
+      toast.success(res?.message || `Imported Google reviews successfully`);
+      setShowBulkDialog(false);
+      setBulkText("");
+      queryClient.invalidateQueries({ queryKey: ["reviews"] });
+    },
+    onError: (err: any) => {
+      toast.error(err?.message || "Bulk upload failed");
+    },
+  });
+
   const openForm = (review?: ReviewDto) => {
     setEditing(review || null);
     setShowForm(true);
@@ -214,9 +259,14 @@ function ReviewsPage() {
             Approve, reject, filter, and manage genuine customer reviews and feedback
           </p>
         </div>
-        <Button size="sm" onClick={() => openForm()}>
-          <Plus className="mr-1 h-4 w-4" /> Add Review
-        </Button>
+        <div className="flex gap-2">
+          <Button size="sm" variant="outline" onClick={() => setShowBulkDialog(true)}>
+            <Upload className="mr-1 h-4 w-4" /> Bulk Import Google Reviews
+          </Button>
+          <Button size="sm" onClick={() => openForm()}>
+            <Plus className="mr-1 h-4 w-4" /> Add Review
+          </Button>
+        </div>
       </div>
 
       {/* Type Tabs */}
@@ -684,6 +734,36 @@ function ReviewsPage() {
               </Button>
             </div>
           </form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={showBulkDialog} onOpenChange={(open) => !bulkUploadMutation.isPending && setShowBulkDialog(open)}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Upload className="h-5 w-5 text-primary" />
+              Bulk Import Google Reviews
+            </DialogTitle>
+            <DialogDescription>
+              Paste a JSON array of reviews, or one review per line using pipe format: Name | Rating | Comment | TimeAgo
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 text-sm">
+            <Textarea
+              rows={8}
+              placeholder={'Rahul Sharma | 5 | Very effective homeopathy treatment! | 2 weeks ago\nOR paste JSON array: [{"name":"Rahul","rating":5,"message":"Great clinic"}]'}
+              value={bulkText}
+              onChange={(e) => setBulkText(e.target.value)}
+            />
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" disabled={bulkUploadMutation.isPending} onClick={() => setShowBulkDialog(false)}>
+                Cancel
+              </Button>
+              <Button disabled={bulkUploadMutation.isPending} onClick={() => bulkUploadMutation.mutate(bulkText)}>
+                {bulkUploadMutation.isPending ? "Importing..." : "Import Reviews"}
+              </Button>
+            </div>
+          </div>
         </DialogContent>
       </Dialog>
     </motion.div>

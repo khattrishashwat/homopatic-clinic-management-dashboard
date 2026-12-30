@@ -1,9 +1,9 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { motion } from "framer-motion";
 import { toast } from "sonner";
-import { Check, Clock, Eye, Search, X, XCircle, MapPin, CreditCard, Trash2, AlertTriangle, Calendar, RotateCcw, Download, Banknote, PenTool, Plus, QrCode } from "lucide-react";
+import { Check, Clock, Eye, Search, X, XCircle, MapPin, CreditCard, Trash2, AlertTriangle, Calendar, RotateCcw, Download, Banknote, PenTool, Plus, QrCode, CalendarClock, ArrowLeftRight, UserCheck, UserPlus } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -12,7 +12,7 @@ import { StatusBadge } from "@/components/clinic/StatusBadge";
 import { PaginationControls } from "@/components/clinic/PaginationControls";
 import { ClinicQrDialog } from "@/components/clinic/ClinicQrDialog";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { appointmentsApi, type AppointmentDto } from "@/services/adminApi";
+import { appointmentsApi, slotsApi, type AppointmentDto, type PatientLookupDto } from "@/services/adminApi";
 import { formatDate, formatTime, formatCurrency } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
@@ -34,6 +34,7 @@ function AppointmentsPage() {
   const navigate = useNavigate();
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
+  const [visitTypeFilter, setVisitTypeFilter] = useState<"all" | "new" | "old">("all");
   const [modeFilter, setModeFilter] = useState("all");
   const [planFilter, setPlanFilter] = useState("all");
   const [startDate, setStartDate] = useState("");
@@ -52,6 +53,17 @@ function AppointmentsPage() {
   const [confirmAptOnPay, setConfirmAptOnPay] = useState<boolean>(true);
   const [showQrDialog, setShowQrDialog] = useState(false);
   const [showWalkinDialog, setShowWalkinDialog] = useState(false);
+  const [selectedExistingPatient, setSelectedExistingPatient] = useState<PatientLookupDto | null>(null);
+  const [debouncedWalkinLookup, setDebouncedWalkinLookup] = useState("");
+  const [aptToReschedule, setAptToReschedule] = useState<AppointmentDto | null>(null);
+  const [rescheduleMode, setRescheduleMode] = useState<"slot" | "custom">("slot");
+  const [rescheduleSlotId, setRescheduleSlotId] = useState("");
+  const [rescheduleDate, setRescheduleDate] = useState("");
+  const [rescheduleTime, setRescheduleTime] = useState("11:00 AM");
+  const [rescheduleReason, setRescheduleReason] = useState("");
+  const [payFreeBenefit, setPayFreeBenefit] = useState<"none" | "free_checkup" | "free_medicine" | "free_both">("none");
+  const [payFreeReason, setPayFreeReason] = useState("");
+  const [isDownloadingVisits, setIsDownloadingVisits] = useState<"xlsx" | "csv" | null>(null);
   const [walkinForm, setWalkinForm] = useState({
     name: "",
     phone: "",
@@ -62,6 +74,8 @@ function AppointmentsPage() {
     paymentStatus: "paid" as "paid" | "pending",
     paymentMethod: "cash" as "cash" | "upi" | "card" | "offline",
     paymentNotes: "",
+    freeBenefitType: "none" as "none" | "free_checkup" | "free_medicine" | "free_both",
+    freeReason: "",
     whatsappOptIn: true,
   });
   const [isExporting, setIsExporting] = useState(false);
@@ -91,6 +105,7 @@ function AppointmentsPage() {
   const params = {
     search: search.trim() || undefined,
     status: statusFilter === "all" ? undefined : statusFilter,
+    visitType: visitTypeFilter === "all" ? undefined : visitTypeFilter,
     consultation_type: modeFilter === "all" ? undefined : modeFilter,
     bookingType: modeFilter === "all" ? undefined : modeFilter.toUpperCase(),
     planType: planFilter === "all" ? undefined : planFilter,
@@ -98,6 +113,46 @@ function AppointmentsPage() {
     endDate: endDate || undefined,
     page,
     limit: pageSize,
+  };
+
+  useEffect(() => {
+    const raw = walkinForm.phone.trim();
+    if (!showWalkinDialog || raw.length < 4) {
+      setDebouncedWalkinLookup("");
+      return;
+    }
+    const timer = setTimeout(() => setDebouncedWalkinLookup(raw), 300);
+    return () => clearTimeout(timer);
+  }, [walkinForm.phone, showWalkinDialog]);
+
+  const patientLookupQuery = useQuery({
+    queryKey: ["patient-lookup", debouncedWalkinLookup],
+    enabled: showWalkinDialog && debouncedWalkinLookup.length >= 4,
+    queryFn: () => appointmentsApi.lookupPatient(debouncedWalkinLookup),
+  });
+
+  const availableSlotsQuery = useQuery({
+    queryKey: ["available-slots-reschedule"],
+    enabled: !!aptToReschedule,
+    queryFn: () => slotsApi.list(),
+  });
+
+  const handleDownloadDailyVisits = async (format: "xlsx" | "csv") => {
+    try {
+      setIsDownloadingVisits(format);
+      await appointmentsApi.downloadDailyVisits({
+        format,
+        visitType: visitTypeFilter === "all" ? undefined : visitTypeFilter,
+        status: statusFilter === "all" ? undefined : statusFilter,
+        startDate: startDate || undefined,
+        endDate: endDate || undefined,
+      });
+      toast.success(`New/Old Visits report downloaded (${format.toUpperCase()})`);
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to download visits report");
+    } finally {
+      setIsDownloadingVisits(null);
+    }
   };
 
   const appointmentsQuery = useQuery({
@@ -169,14 +224,18 @@ function AppointmentsPage() {
         amount?: number;
         paymentNotes?: string;
         confirmAppointment?: boolean;
+        isFree?: boolean;
+        freeBenefitType?: "none" | "free_checkup" | "free_medicine" | "free_both";
+        freeReason?: string;
       };
     }) => appointmentsApi.updatePaymentStatus(id, payload),
     onSuccess: () => {
-      toast.success("Payment updated & synced with Payments & Revenue");
+      toast.success("Payment / benefit updated & synced");
       setAptToManagePayment(null);
       setSelectedApt(null);
       queryClient.invalidateQueries({ queryKey: ["appointments"] });
       queryClient.invalidateQueries({ queryKey: ["payments"] });
+      queryClient.invalidateQueries({ queryKey: ["opd-queue"] });
       queryClient.invalidateQueries({ queryKey: ["dashboard"] });
     },
     onError: (err: any) => {
@@ -186,9 +245,16 @@ function AppointmentsPage() {
 
   const openPaymentModal = (apt: AppointmentDto) => {
     const isOnline = (apt.bookingType || apt.consultation_type || "").toUpperCase() === "ONLINE";
-    const resolvedAmt = apt.totalAmount ?? apt.amount ?? (isOnline ? 500 : 200);
+    const resolvedFreeType =
+      apt.freeBenefitType && apt.freeBenefitType !== "none"
+        ? apt.freeBenefitType
+        : apt.isFree
+        ? "free_checkup"
+        : "none";
+    const resolvedAmt =
+      resolvedFreeType !== "none" ? 0 : (apt.totalAmount ?? apt.amount ?? (isOnline ? 500 : 200));
     setAptToManagePayment(apt);
-    setPayStatus(apt.payment_status === "paid" ? "paid" : "paid");
+    setPayStatus(resolvedFreeType !== "none" || apt.payment_status === "paid" ? "paid" : "paid");
     const existingMethod = (apt.paymentMethod || "").toLowerCase();
     if (existingMethod === "upi" || existingMethod === "card" || existingMethod === "cash") {
       setPayMethod(existingMethod);
@@ -199,29 +265,51 @@ function AppointmentsPage() {
     }
     setPayAmount(String(resolvedAmt));
     setPayNote(apt.paymentNotes || "");
+    setPayFreeBenefit(resolvedFreeType);
+    setPayFreeReason(apt.freeReason || "");
     setConfirmAptOnPay(apt.status === "pending");
   };
 
+  const openRescheduleModal = (apt: AppointmentDto) => {
+    const rawDate = apt.appointmentDate || apt.slot?.startTime || new Date().toISOString();
+    const d = new Date(rawDate);
+    const yyyyMmDd = !Number.isNaN(d.getTime()) ? d.toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10);
+    setRescheduleMode("slot");
+    setRescheduleSlotId("");
+    setRescheduleDate(yyyyMmDd);
+    setRescheduleTime(apt.appointmentTime || (apt.slot?.startTime ? formatTime(apt.slot.startTime) : "11:00 AM"));
+    setRescheduleReason("");
+    setAptToReschedule(apt);
+  };
+
   const walkinMutation = useMutation({
-    mutationFn: () =>
-      appointmentsApi.createWalkin({
+    mutationFn: () => {
+      const isFreeSelected = walkinForm.freeBenefitType !== "none";
+      return appointmentsApi.createWalkin({
+        patientId: selectedExistingPatient?._id || undefined,
         name: walkinForm.name.trim(),
         phone: walkinForm.phone.trim(),
         age: walkinForm.age.trim() ? Number(walkinForm.age) : undefined,
         gender: walkinForm.gender || undefined,
         concern: walkinForm.concern.trim() || "Clinic Visit",
-        amount: walkinForm.amount.trim() ? Number(walkinForm.amount) : 200,
-        paymentStatus: walkinForm.paymentStatus,
+        amount: isFreeSelected ? 0 : (walkinForm.amount.trim() ? Number(walkinForm.amount) : 200),
+        paymentStatus: isFreeSelected ? "paid" : walkinForm.paymentStatus,
         paymentMethod: walkinForm.paymentMethod,
         paymentNotes: walkinForm.paymentNotes.trim() || undefined,
+        isFree: isFreeSelected,
+        freeBenefitType: walkinForm.freeBenefitType,
+        freeReason: isFreeSelected ? walkinForm.freeReason.trim() || undefined : undefined,
         whatsappOptIn: walkinForm.whatsappOptIn,
-      }),
+      });
+    },
     onSuccess: (res: any) => {
       const patient = res?.patient || res?.data?.patient;
+      const isNew = res?.isNewPatient ?? res?.data?.isNewPatient;
       toast.success(
-        `Walk-in booking created! ${patient?.patientId ? `Patient ID: ${patient.patientId}` : ""}`,
+        `Walk-in booking created (${isNew === false ? "Old Patient" : "New Patient"})! ${patient?.patientId ? `Patient ID: ${patient.patientId}` : ""}`,
       );
       setShowWalkinDialog(false);
+      setSelectedExistingPatient(null);
       setWalkinForm({
         name: "",
         phone: "",
@@ -232,15 +320,55 @@ function AppointmentsPage() {
         paymentStatus: "paid",
         paymentMethod: "cash",
         paymentNotes: "",
+        freeBenefitType: "none",
+        freeReason: "",
         whatsappOptIn: true,
       });
       queryClient.invalidateQueries({ queryKey: ["appointments"] });
       queryClient.invalidateQueries({ queryKey: ["patients"] });
       queryClient.invalidateQueries({ queryKey: ["payments"] });
+      queryClient.invalidateQueries({ queryKey: ["opd-queue"] });
       queryClient.invalidateQueries({ queryKey: ["dashboard"] });
     },
     onError: (err: any) => {
       toast.error(err?.response?.data?.message || err?.message || "Failed to create walk-in booking");
+    },
+  });
+
+  const rescheduleMutation = useMutation({
+    mutationFn: ({
+      id,
+      payload,
+    }: {
+      id: string;
+      payload: { newSlotId?: string; appointmentDate?: string; appointmentTime?: string; reason?: string };
+    }) => appointmentsApi.reschedule(id, payload),
+    onSuccess: () => {
+      toast.success("Appointment rescheduled & patient notified");
+      setAptToReschedule(null);
+      setRescheduleSlotId("");
+      setRescheduleReason("");
+      setSelectedApt(null);
+      queryClient.invalidateQueries({ queryKey: ["appointments"] });
+      queryClient.invalidateQueries({ queryKey: ["opd-queue"] });
+      queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+    },
+    onError: (err: any) => {
+      toast.error(err?.response?.data?.message || err?.message || "Failed to reschedule appointment");
+    },
+  });
+
+  const modeChangeMutation = useMutation({
+    mutationFn: ({ id, mode }: { id: string; mode: "online" | "offline" }) =>
+      appointmentsApi.setConsultationMode(id, mode),
+    onSuccess: (updated) => {
+      toast.success("Consultation mode updated");
+      setSelectedApt((prev) => (prev && prev._id === updated._id ? { ...prev, ...updated } : prev));
+      queryClient.invalidateQueries({ queryKey: ["appointments"] });
+      queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+    },
+    onError: (err: any) => {
+      toast.error(err?.message || "Failed to switch consultation mode");
     },
   });
 
@@ -289,7 +417,17 @@ function AppointmentsPage() {
     return <span className="text-xs text-muted-foreground">{plan || "Plan"}</span>;
   };
 
+  const freeBenefitLabel = (benefit?: string) => {
+    if (benefit === "free_medicine") return "Free Medicine";
+    if (benefit === "free_both") return "Free Checkup + Med";
+    if (benefit === "free_checkup") return "Free Checkup";
+    return null;
+  };
+
   const getAmount = (apt: AppointmentDto) => {
+    if (apt.isFree || (apt.freeBenefitType && apt.freeBenefitType !== "none")) {
+      return formatCurrency(0);
+    }
     const amt = apt.totalAmount ?? apt.amount;
     if (amt !== undefined) return formatCurrency(amt);
     const isOnline = (apt.bookingType || apt.consultation_type || "").toUpperCase() === "ONLINE";
@@ -314,11 +452,29 @@ function AppointmentsPage() {
           <Button
             size="sm"
             variant="outline"
+            onClick={() => handleDownloadDailyVisits("xlsx")}
+            disabled={isDownloadingVisits !== null}
+          >
+            <Download className="mr-1.5 h-4 w-4" />
+            {isDownloadingVisits === "xlsx" ? "Downloading..." : "New/Old Excel"}
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => handleDownloadDailyVisits("csv")}
+            disabled={isDownloadingVisits !== null}
+          >
+            <Download className="mr-1.5 h-4 w-4" />
+            {isDownloadingVisits === "csv" ? "Downloading..." : "New/Old CSV"}
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
             onClick={handleExportAppointments}
             disabled={isExporting}
           >
             <Download className="mr-1.5 h-4 w-4" />
-            {isExporting ? "Exporting..." : "Export to Excel"}
+            {isExporting ? "Exporting..." : "Export S3 Excel"}
           </Button>
           <Button
             size="sm"
@@ -364,6 +520,32 @@ function AppointmentsPage() {
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-border/60">
             <div className="flex flex-wrap items-center gap-3">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-medium text-muted-foreground">Visit Type:</span>
+                <div className="flex gap-1.5">
+                  {(
+                    [
+                      { id: "all", label: "All" },
+                      { id: "new", label: "New Patient" },
+                      { id: "old", label: "Old Patient" },
+                    ] as const
+                  ).map((vt) => (
+                    <Button
+                      key={vt.id}
+                      size="sm"
+                      variant={visitTypeFilter === vt.id ? "default" : "outline"}
+                      onClick={() => {
+                        setVisitTypeFilter(vt.id);
+                        setPage(1);
+                      }}
+                      className="text-xs h-8"
+                    >
+                      {vt.label}
+                    </Button>
+                  ))}
+                </div>
+              </div>
+
               <div className="flex items-center gap-2">
                 <span className="text-xs font-medium text-muted-foreground">Booking Type:</span>
                 <div className="flex gap-1.5">
@@ -458,6 +640,7 @@ function AppointmentsPage() {
                   {[
                     "ID",
                     "Customer",
+                    "Visit Type",
                     "Booking Type",
                     "Plan",
                     "Appointment Date",
@@ -476,13 +659,15 @@ function AppointmentsPage() {
               <tbody>
                 {appointmentsQuery.isLoading && (
                   <tr>
-                    <td colSpan={10} className="px-4 py-12 text-center text-muted-foreground">
+                    <td colSpan={11} className="px-4 py-12 text-center text-muted-foreground">
                       Loading appointments...
                     </td>
                   </tr>
                 )}
                 {filtered.map((appointment) => {
                   const isOnline = (appointment.bookingType || appointment.consultation_type || "").toUpperCase() === "ONLINE";
+                  const isOldVisit = appointment.visitType === "old" || appointment.isNewPatient === false;
+                  const visitNum = appointment.visitNumber || (isOldVisit ? 2 : 1);
                   const aptDate = appointment.appointmentDate || appointment.slot?.startTime || appointment.createdAt;
                   const aptTime = appointment.appointmentTime || (appointment.slot?.startTime ? formatTime(appointment.slot.startTime) : null);
                   return (
@@ -490,9 +675,26 @@ function AppointmentsPage() {
                       <td className="px-4 py-3 font-mono text-xs">{appointment._id.slice(-8)}</td>
                       <td className="px-4 py-3">
                         <div className="font-medium text-foreground">{appointment.patientName}</div>
-                        {appointment.patientPhone && (
-                          <div className="text-xs text-muted-foreground">{appointment.patientPhone}</div>
-                        )}
+                        <div className="text-xs text-muted-foreground flex items-center gap-1.5">
+                          {appointment.patientPhone && <span>{appointment.patientPhone}</span>}
+                          {(appointment.customerId || (typeof appointment.patient === "object" && appointment.patient?.patientId)) && (
+                            <span className="font-mono text-[10px] text-primary">
+                              {appointment.customerId || (typeof appointment.patient === "object" ? appointment.patient?.patientId : "")}
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 whitespace-nowrap">
+                        <span
+                          className={cn(
+                            "inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold",
+                            isOldVisit
+                              ? "bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-300"
+                              : "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"
+                          )}
+                        >
+                          {isOldVisit ? `Old (Visit #${visitNum})` : "New Patient"}
+                        </span>
                       </td>
                       <td className="px-4 py-3 whitespace-nowrap">
                         <span
@@ -514,7 +716,12 @@ function AppointmentsPage() {
                         {aptTime || "—"}
                       </td>
                       <td className="px-4 py-3 font-semibold text-foreground whitespace-nowrap">
-                        {getAmount(appointment)}
+                        <div>{getAmount(appointment)}</div>
+                        {(appointment.isFree || (appointment.freeBenefitType && appointment.freeBenefitType !== "none")) && (
+                          <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 text-[10px] font-bold">
+                            {freeBenefitLabel(appointment.freeBenefitType) || "FREE"}
+                          </span>
+                        )}
                       </td>
                       <td className="px-4 py-3 whitespace-nowrap">
                         <div className="flex flex-col items-start gap-0.5">
@@ -591,6 +798,17 @@ function AppointmentsPage() {
                               </Button>
                             </>
                           )}
+                          {!["cancelled", "rejected", "completed"].includes(appointment.status) && (
+                            <Button
+                              size="icon"
+                              variant="ghost"
+                              className="h-7 w-7 text-indigo-600 hover:text-indigo-700 hover:bg-indigo-50"
+                              title="Reschedule Appointment"
+                              onClick={() => openRescheduleModal(appointment)}
+                            >
+                              <CalendarClock className="h-3.5 w-3.5" />
+                            </Button>
+                          )}
                           {(appointment.status === "pending" || appointment.status === "confirmed") && (
                             <Button
                               size="icon"
@@ -658,7 +876,21 @@ function AppointmentsPage() {
               <div className="grid grid-cols-2 gap-4 text-sm bg-muted/40 p-4 rounded-xl border border-border">
                 <div>
                   <p className="text-xs text-muted-foreground">Patient Name</p>
-                  <p className="font-semibold text-foreground">{selectedApt.patientName}</p>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <p className="font-semibold text-foreground">{selectedApt.patientName}</p>
+                    <span
+                      className={cn(
+                        "inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold",
+                        selectedApt.visitType === "old" || selectedApt.isNewPatient === false
+                          ? "bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-300"
+                          : "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"
+                      )}
+                    >
+                      {selectedApt.visitType === "old" || selectedApt.isNewPatient === false
+                        ? `Old Patient (Visit #${selectedApt.visitNumber || 2})`
+                        : "New Patient"}
+                    </span>
+                  </div>
                 </div>
                 <div>
                   <p className="text-xs text-muted-foreground">Contact</p>
@@ -779,6 +1011,36 @@ function AppointmentsPage() {
                     <Banknote className="mr-1 h-3.5 w-3.5" />
                     {selectedApt.payment_status === "paid" ? "Manage Payment" : "Collect Cash / Mark Paid"}
                   </Button>
+                  {!["cancelled", "rejected", "completed", "missed"].includes(selectedApt.status) && (
+                    <>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => openRescheduleModal(selectedApt)}
+                      >
+                        <CalendarClock className="mr-1 h-3.5 w-3.5" /> Reschedule
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={modeChangeMutation.isPending}
+                        onClick={() => {
+                          const currentMode =
+                            (selectedApt.consultation_type || selectedApt.bookingType || "offline").toLowerCase() === "online"
+                              ? "online"
+                              : "offline";
+                          const nextMode = currentMode === "online" ? "offline" : "online";
+                          modeChangeMutation.mutate({ id: selectedApt._id, mode: nextMode });
+                        }}
+                      >
+                        <ArrowLeftRight className="mr-1 h-3.5 w-3.5" />
+                        Switch to{" "}
+                        {(selectedApt.consultation_type || selectedApt.bookingType || "offline").toLowerCase() === "online"
+                          ? "Offline"
+                          : "Online"}
+                      </Button>
+                    </>
+                  )}
                 </div>
 
                 <div className="flex gap-2">
@@ -990,6 +1252,57 @@ function AppointmentsPage() {
               </div>
 
               <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-muted-foreground block">Complimentary / Free Benefit</label>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                  {(
+                    [
+                      { id: "none", label: "Standard Fee" },
+                      { id: "free_checkup", label: "Free Checkup (₹0)" },
+                      { id: "free_medicine", label: "Free Medicine (₹0)" },
+                      { id: "free_both", label: "Free Both (₹0)" },
+                    ] as const
+                  ).map((opt) => (
+                    <Button
+                      key={opt.id}
+                      type="button"
+                      size="sm"
+                      variant={payFreeBenefit === opt.id ? "default" : "outline"}
+                      className={cn(
+                        "text-[11px] h-8 px-2",
+                        opt.id !== "none" && payFreeBenefit === opt.id && "bg-emerald-600 hover:bg-emerald-700 text-white",
+                      )}
+                      onClick={() => {
+                        setPayFreeBenefit(opt.id);
+                        if (opt.id !== "none") {
+                          setPayAmount("0");
+                          setPayStatus("paid");
+                        } else {
+                          const isOnline = (aptToManagePayment.bookingType || aptToManagePayment.consultation_type || "").toUpperCase() === "ONLINE";
+                          const defaultAmt = aptToManagePayment.baseAmount || (isOnline ? 500 : 200);
+                          setPayAmount(String(defaultAmt));
+                        }
+                      }}
+                    >
+                      {opt.label}
+                    </Button>
+                  ))}
+                </div>
+              </div>
+
+              {payFreeBenefit !== "none" && (
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-muted-foreground block">
+                    Complimentary / Free Reason (optional)
+                  </label>
+                  <Input
+                    value={payFreeReason}
+                    onChange={(e) => setPayFreeReason(e.target.value)}
+                    placeholder="e.g., Camp patient, Follow-up waiver, Charitable relief"
+                  />
+                </div>
+              )}
+
+              <div className="space-y-1.5">
                 <label className="text-xs font-semibold text-muted-foreground block">Payment Status</label>
                 <div className="grid grid-cols-4 gap-1.5">
                   {(["paid", "pending", "failed", "refunded"] as const).map((st) => (
@@ -1040,7 +1353,8 @@ function AppointmentsPage() {
                 <Input
                   type="number"
                   min={0}
-                  value={payAmount}
+                  disabled={payFreeBenefit !== "none"}
+                  value={payFreeBenefit !== "none" ? "0" : payAmount}
                   onChange={(e) => setPayAmount(e.target.value)}
                   placeholder="Enter amount"
                 />
@@ -1096,9 +1410,12 @@ function AppointmentsPage() {
                   payload: {
                     payment_status: payStatus,
                     paymentMethod: payMethod,
-                    amount: parsedAmt,
+                    amount: payFreeBenefit !== "none" ? 0 : parsedAmt,
                     paymentNotes: payNote.trim() || undefined,
                     confirmAppointment: confirmAptOnPay,
+                    isFree: payFreeBenefit !== "none",
+                    freeBenefitType: payFreeBenefit,
+                    freeReason: payFreeBenefit !== "none" ? payFreeReason.trim() || undefined : undefined,
                   },
                 });
               }}
@@ -1137,6 +1454,18 @@ function AppointmentsPage() {
           >
             <div className="grid grid-cols-2 gap-3">
               <div>
+                <label className="text-xs font-semibold text-muted-foreground block mb-1">Mobile Number / Patient ID *</label>
+                <Input
+                  required
+                  placeholder="10-digit mobile"
+                  value={walkinForm.phone}
+                  onChange={(e) => {
+                    setSelectedExistingPatient(null);
+                    setWalkinForm({ ...walkinForm, phone: e.target.value });
+                  }}
+                />
+              </div>
+              <div>
                 <label className="text-xs font-semibold text-muted-foreground block mb-1">Patient Name *</label>
                 <Input
                   required
@@ -1145,16 +1474,76 @@ function AppointmentsPage() {
                   onChange={(e) => setWalkinForm({ ...walkinForm, name: e.target.value })}
                 />
               </div>
-              <div>
-                <label className="text-xs font-semibold text-muted-foreground block mb-1">Mobile Number *</label>
-                <Input
-                  required
-                  placeholder="10-digit mobile"
-                  value={walkinForm.phone}
-                  onChange={(e) => setWalkinForm({ ...walkinForm, phone: e.target.value })}
-                />
-              </div>
             </div>
+
+            {debouncedWalkinLookup.length >= 4 && (
+              <div className="rounded-lg border p-2.5 text-xs space-y-2 bg-muted/30">
+                {patientLookupQuery.isFetching ? (
+                  <p className="text-muted-foreground">Checking clinic patient records...</p>
+                ) : (patientLookupQuery.data || []).length > 0 ? (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="inline-flex items-center gap-1 font-semibold text-sky-700 dark:text-sky-300">
+                        <UserCheck className="h-3.5 w-3.5" /> OLD PATIENT FOUND ({patientLookupQuery.data?.length})
+                      </span>
+                      {selectedExistingPatient && (
+                        <button
+                          type="button"
+                          className="text-[11px] text-primary hover:underline"
+                          onClick={() => setSelectedExistingPatient(null)}
+                        >
+                          + Register New Family Member
+                        </button>
+                      )}
+                    </div>
+                    <div className="space-y-1 max-h-32 overflow-y-auto">
+                      {(patientLookupQuery.data || []).map((match) => {
+                        const isPicked = selectedExistingPatient?._id === match._id;
+                        return (
+                          <button
+                            key={match._id}
+                            type="button"
+                            onClick={() => {
+                              setSelectedExistingPatient(match);
+                              setWalkinForm((prev) => ({
+                                ...prev,
+                                name: match.name || prev.name,
+                                phone: match.phone || prev.phone,
+                                age: match.age !== undefined && match.age !== null ? String(match.age) : prev.age,
+                                gender: match.gender || prev.gender,
+                                concern: prev.concern === "Clinic Visit" && match.lastConcern ? match.lastConcern : prev.concern,
+                              }));
+                            }}
+                            className={cn(
+                              "w-full text-left rounded-md border px-2.5 py-1.5 flex items-center justify-between transition-colors",
+                              isPicked
+                                ? "border-sky-500 bg-sky-50 dark:bg-sky-950/50"
+                                : "border-border bg-card hover:bg-muted/60"
+                            )}
+                          >
+                            <div>
+                              <p className="font-semibold text-foreground">{match.name} <span className="font-mono text-[10px] text-primary">({match.patientId})</span></p>
+                              <p className="text-[11px] text-muted-foreground">
+                                {match.totalVisits} past visit(s)
+                                {match.lastVisitDate ? ` • Last: ${formatDate(match.lastVisitDate)}` : ""}
+                              </p>
+                            </div>
+                            <span className="text-[10px] font-semibold text-sky-700 dark:text-sky-300">
+                              {isPicked ? "Selected" : "Select"}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-1.5 text-emerald-700 dark:text-emerald-300 font-medium">
+                    <UserPlus className="h-3.5 w-3.5" />
+                    <span>NEW PATIENT — Fresh MD&apos;sH Patient ID will be created automatically</span>
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className="grid grid-cols-3 gap-3">
               <div>
@@ -1185,11 +1574,58 @@ function AppointmentsPage() {
                 <Input
                   type="number"
                   min={0}
-                  value={walkinForm.amount}
+                  disabled={walkinForm.freeBenefitType !== "none"}
+                  value={walkinForm.freeBenefitType !== "none" ? "0" : walkinForm.amount}
                   onChange={(e) => setWalkinForm({ ...walkinForm, amount: e.target.value })}
                 />
               </div>
             </div>
+
+            <div>
+              <label className="text-xs font-semibold text-muted-foreground block mb-1">Complimentary / Free Benefit</label>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                {(
+                  [
+                    { id: "none", label: "Standard Fee" },
+                    { id: "free_checkup", label: "Free Checkup (₹0)" },
+                    { id: "free_medicine", label: "Free Medicine (₹0)" },
+                    { id: "free_both", label: "Free Both (₹0)" },
+                  ] as const
+                ).map((opt) => (
+                  <Button
+                    key={opt.id}
+                    type="button"
+                    size="sm"
+                    variant={walkinForm.freeBenefitType === opt.id ? "default" : "outline"}
+                    className={cn(
+                      "text-[11px] h-8 px-2",
+                      opt.id !== "none" && walkinForm.freeBenefitType === opt.id && "bg-emerald-600 hover:bg-emerald-700 text-white",
+                    )}
+                    onClick={() =>
+                      setWalkinForm((prev) => ({
+                        ...prev,
+                        freeBenefitType: opt.id,
+                        amount: opt.id !== "none" ? "0" : (prev.amount === "0" ? "200" : prev.amount),
+                        paymentStatus: opt.id !== "none" ? "paid" : prev.paymentStatus,
+                      }))
+                    }
+                  >
+                    {opt.label}
+                  </Button>
+                ))}
+              </div>
+            </div>
+
+            {walkinForm.freeBenefitType !== "none" && (
+              <div>
+                <label className="text-xs font-semibold text-muted-foreground block mb-1">Free / Complimentary Reason (Optional)</label>
+                <Input
+                  placeholder="e.g., Camp patient, Charitable relief, Follow-up waiver"
+                  value={walkinForm.freeReason}
+                  onChange={(e) => setWalkinForm({ ...walkinForm, freeReason: e.target.value })}
+                />
+              </div>
+            )}
 
             <div>
               <label className="text-xs font-semibold text-muted-foreground block mb-1">Health Concern</label>
@@ -1267,6 +1703,129 @@ function AppointmentsPage() {
               </Button>
             </DialogFooter>
           </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Reschedule Appointment Dialog */}
+      <Dialog
+        open={!!aptToReschedule}
+        onOpenChange={(open) => !open && !rescheduleMutation.isPending && setAptToReschedule(null)}
+      >
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <CalendarClock className="h-5 w-5 text-primary" />
+              Reschedule Appointment
+            </DialogTitle>
+            <DialogDescription>
+              Move {aptToReschedule?.patientName}&apos;s appointment to another available slot or a custom date &amp; time. Patient will receive email &amp; WhatsApp notifications.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 text-sm">
+            <div className="grid grid-cols-2 gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant={rescheduleMode === "slot" ? "default" : "outline"}
+                onClick={() => setRescheduleMode("slot")}
+              >
+                Pick Available Slot
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={rescheduleMode === "custom" ? "default" : "outline"}
+                onClick={() => setRescheduleMode("custom")}
+              >
+                Custom Date &amp; Time
+              </Button>
+            </div>
+
+            {rescheduleMode === "slot" ? (
+              <div>
+                <label className="text-xs font-semibold text-muted-foreground block mb-1">New Available Slot *</label>
+                <select
+                  value={rescheduleSlotId}
+                  onChange={(e) => setRescheduleSlotId(e.target.value)}
+                  className="w-full h-9 rounded-md border border-input bg-background px-2.5 text-sm"
+                >
+                  <option value="">-- Choose available slot --</option>
+                  {(availableSlotsQuery.data || [])
+                    .filter((s) => s.available !== false && new Date(s.startTime).getTime() > Date.now())
+                    .map((slot) => (
+                      <option key={slot._id} value={slot._id}>
+                        {formatDate(slot.startTime)} at {formatTime(slot.startTime)} ({slot.bookingType || "both"})
+                      </option>
+                    ))}
+                </select>
+                {(availableSlotsQuery.data || []).filter((s) => s.available !== false && new Date(s.startTime).getTime() > Date.now()).length === 0 && (
+                  <p className="text-[11px] text-amber-600 mt-1">
+                    No open slots found — switch to &quot;Custom Date &amp; Time&quot; above to reschedule directly.
+                  </p>
+                )}
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-semibold text-muted-foreground block mb-1">New Date *</label>
+                  <Input
+                    type="date"
+                    value={rescheduleDate}
+                    onChange={(e) => setRescheduleDate(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-semibold text-muted-foreground block mb-1">New Time *</label>
+                  <Input
+                    placeholder="e.g., 11:30 AM"
+                    value={rescheduleTime}
+                    onChange={(e) => setRescheduleTime(e.target.value)}
+                  />
+                </div>
+              </div>
+            )}
+
+            <div>
+              <label className="text-xs font-semibold text-muted-foreground block mb-1">Reason (Optional)</label>
+              <Textarea
+                rows={2}
+                placeholder="e.g., Patient requested evening slot"
+                value={rescheduleReason}
+                onChange={(e) => setRescheduleReason(e.target.value)}
+              />
+            </div>
+          </div>
+          <DialogFooter className="pt-2">
+            <Button
+              variant="outline"
+              disabled={rescheduleMutation.isPending}
+              onClick={() => setAptToReschedule(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              disabled={
+                rescheduleMutation.isPending ||
+                (rescheduleMode === "slot" ? !rescheduleSlotId : !rescheduleDate || !rescheduleTime.trim())
+              }
+              onClick={() => {
+                if (!aptToReschedule) return;
+                rescheduleMutation.mutate({
+                  id: aptToReschedule._id,
+                  payload:
+                    rescheduleMode === "slot"
+                      ? { newSlotId: rescheduleSlotId, reason: rescheduleReason.trim() || undefined }
+                      : {
+                          appointmentDate: rescheduleDate,
+                          appointmentTime: rescheduleTime.trim(),
+                          reason: rescheduleReason.trim() || undefined,
+                        },
+                });
+              }}
+            >
+              {rescheduleMutation.isPending ? "Rescheduling..." : "Confirm Reschedule"}
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
 

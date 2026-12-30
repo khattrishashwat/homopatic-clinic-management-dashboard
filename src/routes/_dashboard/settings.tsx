@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQueries, useQueryClient } from "@tanstack/react-query";
-import { FormEvent } from "react";
+import { FormEvent, useState } from "react";
 import { motion } from "framer-motion";
 import { toast } from "sonner";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -10,6 +10,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
 import { settingsApi } from "@/services/adminApi";
+import { getAssetUrl } from "@/utils/httpsclient";
 
 export const Route = createFileRoute("/_dashboard/settings")({
   component: SettingsPage,
@@ -17,8 +18,12 @@ export const Route = createFileRoute("/_dashboard/settings")({
 
 function SettingsPage() {
   const queryClient = useQueryClient();
-  const [appointmentQuery, paymentQuery, notificationQuery, chatbotQuery] = useQueries({
+  const [logoFile, setLogoFile] = useState<File | null>(null);
+  const [faviconFile, setFaviconFile] = useState<File | null>(null);
+
+  const [siteQuery, appointmentQuery, paymentQuery, notificationQuery, chatbotQuery] = useQueries({
     queries: [
+      { queryKey: ["settings", "site"], queryFn: settingsApi.getSite },
       { queryKey: ["settings", "appointment"], queryFn: settingsApi.getAppointment },
       { queryKey: ["settings", "payment"], queryFn: settingsApi.getPayment },
       { queryKey: ["settings", "notification"], queryFn: settingsApi.getNotification },
@@ -28,6 +33,19 @@ function SettingsPage() {
 
   const saveMutation = useMutation({
     mutationFn: async (formData: FormData) => {
+      const siteForm = new FormData();
+      siteForm.append("site_name", String(formData.get("site_name") || ""));
+      siteForm.append("phone", String(formData.get("site_phone") || ""));
+      siteForm.append("email", String(formData.get("site_email") || ""));
+      siteForm.append("address", String(formData.get("site_address") || ""));
+      siteForm.append("city", String(formData.get("site_city") || ""));
+      siteForm.append("state", String(formData.get("site_state") || ""));
+      siteForm.append("postal_code", String(formData.get("site_postal_code") || ""));
+      siteForm.append("about_us", String(formData.get("site_about_us") || ""));
+      if (logoFile) siteForm.append("logo", logoFile);
+      if (faviconFile) siteForm.append("favicon", faviconFile);
+      await settingsApi.updateSite(siteForm);
+
       await settingsApi.updateAppointment({
         slot_duration: Number(formData.get("slot_duration") || 30),
         advance_booking_days: Number(formData.get("advance_booking_days") || 30),
@@ -61,6 +79,8 @@ function SettingsPage() {
     },
     onSuccess: () => {
       toast.success("Settings saved successfully");
+      setLogoFile(null);
+      setFaviconFile(null);
       queryClient.invalidateQueries({ queryKey: ["settings"] });
     },
     onError: (err: any) => {
@@ -73,6 +93,7 @@ function SettingsPage() {
     saveMutation.mutate(new FormData(event.currentTarget));
   };
 
+  const site = (siteQuery.data || {}) as Record<string, any>;
   const appointment = appointmentQuery.data || {};
   const pricing = (appointment as any).pricing || {};
   const payment = paymentQuery.data || {};
@@ -91,6 +112,67 @@ function SettingsPage() {
   return (
     <motion.form initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} className="max-w-3xl space-y-6" onSubmit={handleSubmit}>
       <h1 className="text-2xl font-bold">Settings</h1>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">Clinic Profile &amp; Branding</CardTitle>
+          <p className="text-xs text-muted-foreground">Manage clinic name, contact information, address, logo, and favicon</p>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <Label htmlFor="site_name">Clinic / Site Name</Label>
+              <Input id="site_name" name="site_name" defaultValue={String(site.site_name || "MD's Homoeopathy")} />
+            </div>
+            <div>
+              <Label htmlFor="site_phone">Clinic Phone</Label>
+              <Input id="site_phone" name="site_phone" defaultValue={String(site.phone || "")} />
+            </div>
+            <div>
+              <Label htmlFor="site_email">Clinic Email</Label>
+              <Input id="site_email" name="site_email" type="email" defaultValue={String(site.email || "")} />
+            </div>
+            <div>
+              <Label htmlFor="site_address">Street Address</Label>
+              <Input id="site_address" name="site_address" defaultValue={String(site.address || "")} />
+            </div>
+            <div className="grid grid-cols-3 gap-2 sm:col-span-2">
+              <div>
+                <Label htmlFor="site_city">City</Label>
+                <Input id="site_city" name="site_city" defaultValue={String(site.city || "")} />
+              </div>
+              <div>
+                <Label htmlFor="site_state">State</Label>
+                <Input id="site_state" name="site_state" defaultValue={String(site.state || "")} />
+              </div>
+              <div>
+                <Label htmlFor="site_postal_code">PIN Code</Label>
+                <Input id="site_postal_code" name="site_postal_code" defaultValue={String(site.postal_code || "")} />
+              </div>
+            </div>
+          </div>
+          <div>
+            <Label htmlFor="site_about_us">About Clinic</Label>
+            <Textarea id="site_about_us" name="site_about_us" rows={2} defaultValue={String(site.about_us || "")} />
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="space-y-2">
+              <Label htmlFor="site_logo">Clinic Logo</Label>
+              {site.logo_url && (
+                <img src={getAssetUrl(site.logo_url)} alt="Clinic Logo" className="h-12 w-auto rounded border p-1 bg-muted/30" />
+              )}
+              <Input id="site_logo" type="file" accept="image/*" onChange={(e) => setLogoFile(e.target.files?.[0] || null)} />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="site_favicon">Website Favicon</Label>
+              {site.favicon_url && (
+                <img src={getAssetUrl(site.favicon_url)} alt="Favicon" className="h-10 w-10 rounded border p-1 bg-muted/30" />
+              )}
+              <Input id="site_favicon" type="file" accept="image/*" onChange={(e) => setFaviconFile(e.target.files?.[0] || null)} />
+            </div>
+          </div>
+        </CardContent>
+      </Card>
 
       <Card>
         <CardHeader><CardTitle className="text-base">Appointment Settings</CardTitle></CardHeader>

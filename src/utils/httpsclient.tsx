@@ -184,6 +184,43 @@ const httpClient = {
       body: data instanceof FormData ? data : JSON.stringify(data ?? {}),
     }),
   delete: <T,>(path: string, options?: RequestOptions) => request<T>(path, { ...options, method: "DELETE" }),
+  downloadBlob: async (
+    path: string,
+    params?: RequestOptions["params"],
+    fallbackFilename = "export.xlsx",
+  ) => {
+    const token = typeof window !== "undefined" ? localStorage.getItem("token") : null;
+    const response = await fetch(buildUrl(path, params), {
+      method: "GET",
+      headers: {
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+    });
+    if (!response.ok) {
+      let msg = "Download failed";
+      try {
+        const errJson = await response.json();
+        msg = getErrorMessage(errJson, msg);
+      } catch {
+        // ignore non-json
+      }
+      toast.error(msg);
+      throw new ApiError(msg, response.status);
+    }
+    const blob = await response.blob();
+    const disposition = response.headers.get("content-disposition") || "";
+    const match = disposition.match(/filename="?([^"]+)"?/i);
+    const filename = match?.[1] || fallbackFilename;
+    const url = window.URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.URL.revokeObjectURL(url);
+    return { filename };
+  },
 };
 
 export default httpClient;

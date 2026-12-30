@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { motion } from "framer-motion";
 import { toast } from "sonner";
 import {
@@ -11,14 +11,19 @@ import {
   CreditCard,
   ExternalLink,
   Eye,
+  Gift,
   MapPin,
   Package,
+  Plus,
   RotateCcw,
   Search,
   Send,
   Trash2,
   Truck,
   Download,
+  Printer,
+  UserCheck,
+  X,
 } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -33,7 +38,13 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { ordersApi, type OrderDto } from "@/services/adminApi";
+import {
+  appointmentsApi,
+  ordersApi,
+  productsApi,
+  type OrderDto,
+  type PatientLookupDto,
+} from "@/services/adminApi";
 import {
   formatCurrency,
   formatDate,
@@ -89,6 +100,92 @@ function OrdersPage() {
   const [trackingNumber, setTrackingNumber] = useState("");
   const [courierName, setCourierName] = useState("");
   const [dispatchNotes, setDispatchNotes] = useState("");
+  const [showFreeOrderDialog, setShowFreeOrderDialog] = useState(false);
+  const [freePatientSearch, setFreePatientSearch] = useState("");
+  const [debouncedFreePatientSearch, setDebouncedFreePatientSearch] = useState("");
+  const [selectedFreePatient, setSelectedFreePatient] = useState<PatientLookupDto | null>(null);
+  const [freeForm, setFreeForm] = useState({
+    customer_name: "",
+    customer_phone: "",
+    customer_email: "",
+    complimentaryReason: "Free Medicine Waiver",
+    notes: "",
+    order_status: "delivered" as "delivered" | "processing" | "shipped",
+    street: "Clinic Counter Pickup",
+    city: "",
+    postal_code: "",
+    whatsappOptIn: false,
+  });
+  const [freePickedProductId, setFreePickedProductId] = useState("");
+  const [freePickedQty, setFreePickedQty] = useState("1");
+  const [freeItems, setFreeItems] = useState<Array<{ productId: string; name: string; price: number; quantity: number }>>([]);
+
+  useEffect(() => {
+    const raw = freePatientSearch.trim();
+    if (!showFreeOrderDialog || raw.length < 3) {
+      setDebouncedFreePatientSearch("");
+      return;
+    }
+    const t = setTimeout(() => setDebouncedFreePatientSearch(raw), 300);
+    return () => clearTimeout(t);
+  }, [freePatientSearch, showFreeOrderDialog]);
+
+  const freePatientLookupQuery = useQuery({
+    queryKey: ["free-order-patient-lookup", debouncedFreePatientSearch],
+    enabled: showFreeOrderDialog && debouncedFreePatientSearch.length >= 3,
+    queryFn: () => appointmentsApi.lookupPatient(debouncedFreePatientSearch),
+  });
+
+  const productsCatalogQuery = useQuery({
+    queryKey: ["free-order-products-catalog"],
+    enabled: showFreeOrderDialog,
+    queryFn: () => productsApi.list({ limit: 200 }),
+  });
+
+  const createComplimentaryMutation = useMutation({
+    mutationFn: () =>
+      ordersApi.createComplimentary({
+        patientId: selectedFreePatient?._id || undefined,
+        customer_name: freeForm.customer_name.trim(),
+        customer_phone: freeForm.customer_phone.trim(),
+        customer_email: freeForm.customer_email.trim() || undefined,
+        items: freeItems.map((it) => ({ productId: it.productId, quantity: it.quantity })),
+        complimentaryReason: freeForm.complimentaryReason.trim() || undefined,
+        notes: freeForm.notes.trim() || undefined,
+        order_status: freeForm.order_status,
+        shipping_address: {
+          street: freeForm.street.trim() || "Clinic Counter Pickup",
+          city: freeForm.city.trim() || undefined,
+          postal_code: freeForm.postal_code.trim() || undefined,
+          country: "India",
+        },
+        whatsappOptIn: freeForm.whatsappOptIn,
+      }),
+    onSuccess: (res: any) => {
+      toast.success(res?.message || "Free medicine order created (₹0)");
+      setShowFreeOrderDialog(false);
+      setSelectedFreePatient(null);
+      setFreePatientSearch("");
+      setFreeItems([]);
+      setFreeForm({
+        customer_name: "",
+        customer_phone: "",
+        customer_email: "",
+        complimentaryReason: "Free Medicine Waiver",
+        notes: "",
+        order_status: "delivered",
+        street: "Clinic Counter Pickup",
+        city: "",
+        postal_code: "",
+        whatsappOptIn: false,
+      });
+      queryClient.invalidateQueries({ queryKey: ["orders"] });
+      queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+    },
+    onError: (err: any) => {
+      toast.error(err?.response?.data?.message || err?.message || "Failed to issue free medicine order");
+    },
+  });
 
   const params = {
     search: search.trim() || undefined,
@@ -202,15 +299,25 @@ function OrdersPage() {
           <h1 className="text-2xl font-bold">Orders</h1>
           <p className="text-sm text-muted-foreground">Manage customer purchases, fulfillment, dispatch, and delivery notifications</p>
         </div>
-        <Button
-          size="sm"
-          variant="outline"
-          onClick={handleExportOrders}
-          disabled={isExporting}
-        >
-          <Download className="mr-1.5 h-4 w-4" />
-          {isExporting ? "Exporting..." : "Export to Excel"}
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            size="sm"
+            className="bg-emerald-600 hover:bg-emerald-700 text-white"
+            onClick={() => setShowFreeOrderDialog(true)}
+          >
+            <Gift className="mr-1.5 h-4 w-4" />
+            Issue Free Medicine (₹0)
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={handleExportOrders}
+            disabled={isExporting}
+          >
+            <Download className="mr-1.5 h-4 w-4" />
+            {isExporting ? "Exporting..." : "Export to Excel"}
+          </Button>
+        </div>
       </div>
 
       {/* Filters Card */}
@@ -386,7 +493,12 @@ function OrdersPage() {
                         )}
                       </td>
                       <td className="px-4 py-3 font-semibold whitespace-nowrap text-foreground">
-                        {formatCurrency(orderTotal)}
+                        <div>{formatCurrency(orderTotal)}</div>
+                        {(order.isComplimentary || orderTotal === 0) && (
+                          <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 text-[10px] font-bold">
+                            FREE (₹0)
+                          </span>
+                        )}
                       </td>
                       <td className="px-4 py-3 whitespace-nowrap">
                         <StatusBadge status={order.order_status || "pending"} />
@@ -577,7 +689,14 @@ function OrdersPage() {
                   ) : null}
                   <div className="flex justify-between text-foreground font-bold pt-2 border-t border-border/80 text-base">
                     <span>Total Amount</span>
-                    <span className="text-primary">{formatCurrency(viewingOrder.total)}</span>
+                    <span className="text-primary flex items-center gap-2">
+                      {viewingOrder.isComplimentary && (
+                        <span className="inline-flex items-center px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[11px] font-bold">
+                          COMPLIMENTARY FREE
+                        </span>
+                      )}
+                      {formatCurrency(viewingOrder.total)}
+                    </span>
                   </div>
                 </div>
               </div>
@@ -762,16 +881,59 @@ function OrdersPage() {
           )}
 
           <DialogFooter className="flex items-center justify-between pt-2 border-t border-border">
-            {viewingOrder && (
-              <Button
-                size="sm"
-                variant="outline"
-                className="text-destructive border-destructive/30 hover:bg-destructive/10"
-                onClick={() => setOrderToDelete(viewingOrder)}
-              >
-                <Trash2 className="mr-1 h-3.5 w-3.5" /> Delete Order
-              </Button>
-            )}
+            <div className="flex items-center gap-2">
+              {viewingOrder && (
+                <>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="text-destructive border-destructive/30 hover:bg-destructive/10"
+                    onClick={() => setOrderToDelete(viewingOrder)}
+                  >
+                    <Trash2 className="mr-1 h-3.5 w-3.5" /> Delete Order
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      const itemsHtml = (viewingOrder.items || [])
+                        .filter(Boolean)
+                        .map(
+                          (item: any) =>
+                            `<tr><td style="padding:8px;border-bottom:1px solid #e5e7eb;">${item?.product?.name || item?.name || "Homoeopathic Medicine"}</td><td style="padding:8px;border-bottom:1px solid #e5e7eb;text-align:center;">${item?.quantity || 1}</td><td style="padding:8px;border-bottom:1px solid #e5e7eb;text-align:right;">Rs. ${Number(item?.price || 0).toFixed(2)}</td><td style="padding:8px;border-bottom:1px solid #e5e7eb;text-align:right;">Rs. ${(Number(item?.price || 0) * Number(item?.quantity || 1)).toFixed(2)}</td></tr>`
+                        )
+                        .join("");
+                      const win = window.open("", "_blank", "width=800,height=700");
+                      if (!win) return;
+                      win.document.write(`<!doctype html><html><head><title>Invoice ${viewingOrder.order_number}</title></head><body style="font-family:Arial,sans-serif;padding:32px;color:#111827;">
+                        <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #0f766e;padding-bottom:16px;margin-bottom:20px;">
+                          <div><h1 style="margin:0;color:#0f766e;font-size:22px;">MD's Homoeopathy Clinic</h1><p style="margin:4px 0 0;color:#4b5563;font-size:13px;">Order Invoice &amp; Packing Slip</p></div>
+                          <div style="text-align:right;font-size:13px;"><strong>Order #:</strong> ${viewingOrder.order_number}<br/><strong>Date:</strong> ${formatDate(viewingOrder.created_at)}<br/><strong>Status:</strong> ${viewingOrder.order_status}</div>
+                        </div>
+                        <div style="margin-bottom:20px;font-size:13px;">
+                          <strong>Bill / Ship To:</strong><br/>${viewingOrder.customer_name || "-"}<br/>${viewingOrder.customer_phone || ""} ${viewingOrder.customer_email ? `• ${viewingOrder.customer_email}` : ""}<br/>
+                          ${[viewingOrder.shipping_address?.street, viewingOrder.shipping_address?.city, viewingOrder.shipping_address?.state, viewingOrder.shipping_address?.postal_code, viewingOrder.shipping_address?.country].filter(Boolean).join(", ")}
+                        </div>
+                        <table style="width:100%;border-collapse:collapse;font-size:13px;margin-bottom:20px;">
+                          <thead><tr style="background:#f3f4f6;"><th style="padding:8px;text-align:left;">Item</th><th style="padding:8px;text-align:center;">Qty</th><th style="padding:8px;text-align:right;">Price</th><th style="padding:8px;text-align:right;">Amount</th></tr></thead>
+                          <tbody>${itemsHtml}</tbody>
+                        </table>
+                        <div style="text-align:right;font-size:13px;line-height:1.7;">
+                          <div>Subtotal: Rs. ${Number(viewingOrder.subtotal || 0).toFixed(2)}</div>
+                          <div>Shipping: Rs. ${Number(viewingOrder.shipping_cost || 0).toFixed(2)}</div>
+                          ${viewingOrder.discount ? `<div>${viewingOrder.isComplimentary ? "Complimentary Waiver" : `Discount (${viewingOrder.coupon_code || "Coupon"})`}: -Rs. ${Number(viewingOrder.discount).toFixed(2)}</div>` : ""}
+                          <div style="font-size:16px;font-weight:bold;margin-top:6px;">${viewingOrder.isComplimentary ? "Complimentary Total Payable: Rs. 0.00 (FREE)" : `Total Paid: Rs. ${Number(viewingOrder.total || 0).toFixed(2)}`}</div>
+                        </div>
+                        <script>window.onload=function(){window.print();}</script>
+                      </body></html>`);
+                      win.document.close();
+                    }}
+                  >
+                    <Printer className="mr-1 h-3.5 w-3.5" /> Print Invoice
+                  </Button>
+                </>
+              )}
+            </div>
             <Button size="sm" variant="outline" onClick={() => setViewingOrder(null)}>
               Close
             </Button>
@@ -861,6 +1023,263 @@ function OrdersPage() {
               {deleteMutation.isPending ? "Deleting..." : "Permanently Delete"}
             </Button>
           </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* ====================================================== */}
+      {/* 4. Issue Free / Complimentary Medicine Modal (₹0) */}
+      {/* ====================================================== */}
+      <Dialog
+        open={showFreeOrderDialog}
+        onOpenChange={(open) => !open && !createComplimentaryMutation.isPending && setShowFreeOrderDialog(false)}
+      >
+        <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-emerald-700 dark:text-emerald-400">
+              <Gift className="h-5 w-5" />
+              Issue Free / Complimentary Medicine (₹0)
+            </DialogTitle>
+            <DialogDescription>
+              Create a ₹0 medicine order for a clinic or camp patient without online payment. Medicine MRP is waived automatically as complimentary discount.
+            </DialogDescription>
+          </DialogHeader>
+
+          <form
+            className="space-y-3.5 text-sm"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!freeForm.customer_name.trim() || !freeForm.customer_phone.trim()) {
+                toast.error("Patient name and phone number are required");
+                return;
+              }
+              if (freeItems.length === 0) {
+                toast.error("Please add at least one medicine");
+                return;
+              }
+              createComplimentaryMutation.mutate();
+            }}
+          >
+            <div>
+              <label className="text-xs font-semibold text-muted-foreground block mb-1">
+                Quick Find Existing Patient (optional)
+              </label>
+              <Input
+                placeholder="Search by MD'sH ID, mobile, or patient name..."
+                value={freePatientSearch}
+                onChange={(e) => setFreePatientSearch(e.target.value)}
+              />
+              {debouncedFreePatientSearch.length >= 3 && (
+                <div className="mt-1.5 rounded-lg border p-2 bg-muted/30 max-h-28 overflow-y-auto space-y-1 text-xs">
+                  {freePatientLookupQuery.isFetching ? (
+                    <p className="text-muted-foreground">Searching patients...</p>
+                  ) : (freePatientLookupQuery.data || []).length > 0 ? (
+                    (freePatientLookupQuery.data || []).map((match) => (
+                      <button
+                        key={match._id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedFreePatient(match);
+                          setFreeForm((prev) => ({
+                            ...prev,
+                            customer_name: match.name || prev.customer_name,
+                            customer_phone: match.phone || prev.customer_phone,
+                            customer_email: match.email || prev.customer_email,
+                            city: match.city || prev.city,
+                          }));
+                        }}
+                        className="w-full text-left px-2 py-1 rounded hover:bg-muted flex items-center justify-between"
+                      >
+                        <span>
+                          <strong>{match.name}</strong> ({match.patientId}) • {match.phone}
+                        </span>
+                        <span className="text-emerald-700 font-semibold inline-flex items-center gap-1">
+                          <UserCheck className="h-3 w-3" /> Select
+                        </span>
+                      </button>
+                    ))
+                  ) : (
+                    <p className="text-muted-foreground">No matching clinic patient — enter details below</p>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="text-xs font-semibold text-muted-foreground block mb-1">Patient Name *</label>
+                <Input
+                  required
+                  placeholder="Full name"
+                  value={freeForm.customer_name}
+                  onChange={(e) => setFreeForm({ ...freeForm, customer_name: e.target.value })}
+                />
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-muted-foreground block mb-1">Mobile Number *</label>
+                <Input
+                  required
+                  placeholder="10-digit mobile"
+                  value={freeForm.customer_phone}
+                  onChange={(e) => setFreeForm({ ...freeForm, customer_phone: e.target.value })}
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="text-xs font-semibold text-muted-foreground block mb-1">Email (optional)</label>
+                <Input
+                  type="email"
+                  placeholder="Optional email"
+                  value={freeForm.customer_email}
+                  onChange={(e) => setFreeForm({ ...freeForm, customer_email: e.target.value })}
+                />
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-muted-foreground block mb-1">Fulfillment Status</label>
+                <select
+                  value={freeForm.order_status}
+                  onChange={(e) =>
+                    setFreeForm({
+                      ...freeForm,
+                      order_status: e.target.value as "delivered" | "processing" | "shipped",
+                    })
+                  }
+                  className="w-full h-9 rounded-md border border-input bg-background px-2.5 text-sm"
+                >
+                  <option value="delivered">Delivered / Handed at Counter</option>
+                  <option value="processing">Processing (Pack for Dispatch)</option>
+                  <option value="shipped">Shipped / Dispatched</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="rounded-lg border p-3 bg-muted/20 space-y-2.5">
+              <label className="text-xs font-semibold text-muted-foreground block">Select Free Medicines *</label>
+              <div className="flex flex-wrap gap-2">
+                <select
+                  value={freePickedProductId}
+                  onChange={(e) => setFreePickedProductId(e.target.value)}
+                  className="flex-1 min-w-[180px] h-9 rounded-md border border-input bg-background px-2.5 text-xs"
+                >
+                  <option value="">-- Choose medicine / product --</option>
+                  {(productsCatalogQuery.data?.data || []).map((prod) => (
+                    <option key={prod._id} value={prod._id}>
+                      {prod.name} (MRP {formatCurrency(prod.price)})
+                    </option>
+                  ))}
+                </select>
+                <Input
+                  type="number"
+                  min={1}
+                  className="w-16 h-9 text-xs"
+                  value={freePickedQty}
+                  onChange={(e) => setFreePickedQty(e.target.value)}
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-9"
+                  onClick={() => {
+                    if (!freePickedProductId) return;
+                    const found = (productsCatalogQuery.data?.data || []).find((p) => p._id === freePickedProductId);
+                    if (!found) return;
+                    const qty = Math.max(1, Number(freePickedQty) || 1);
+                    setFreeItems((prev) => {
+                      const existingIdx = prev.findIndex((i) => i.productId === found._id);
+                      if (existingIdx >= 0) {
+                        const copy = [...prev];
+                        copy[existingIdx] = { ...copy[existingIdx], quantity: copy[existingIdx].quantity + qty };
+                        return copy;
+                      }
+                      return [
+                        ...prev,
+                        { productId: found._id, name: found.name, price: Number(found.price || 0), quantity: qty },
+                      ];
+                    });
+                    setFreePickedProductId("");
+                    setFreePickedQty("1");
+                  }}
+                >
+                  <Plus className="h-3.5 w-3.5 mr-1" /> Add
+                </Button>
+              </div>
+
+              {freeItems.length > 0 && (
+                <div className="divide-y rounded-md border bg-background text-xs">
+                  {freeItems.map((it) => (
+                    <div key={it.productId} className="px-2.5 py-2 flex items-center justify-between gap-2">
+                      <div>
+                        <span className="font-medium text-foreground">{it.name}</span>
+                        <span className="text-muted-foreground ml-2">
+                          × {it.quantity} (Value: {formatCurrency(it.price * it.quantity)})
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        className="text-destructive hover:underline"
+                        onClick={() => setFreeItems((prev) => prev.filter((p) => p.productId !== it.productId))}
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                  <div className="px-2.5 py-2 flex items-center justify-between bg-emerald-50/70 dark:bg-emerald-950/30 font-semibold text-emerald-800 dark:text-emerald-300">
+                    <span>Complimentary Waiver (100% Free)</span>
+                    <span>Payable: ₹0</span>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="text-xs font-semibold text-muted-foreground block mb-1">Reason for Free Medicine</label>
+                <Input
+                  placeholder="e.g., Charitable Camp, Follow-up Waiver"
+                  value={freeForm.complimentaryReason}
+                  onChange={(e) => setFreeForm({ ...freeForm, complimentaryReason: e.target.value })}
+                />
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-muted-foreground block mb-1">Address / Pickup Location</label>
+                <Input
+                  placeholder="Clinic Counter Pickup or full address"
+                  value={freeForm.street}
+                  onChange={(e) => setFreeForm({ ...freeForm, street: e.target.value })}
+                />
+              </div>
+            </div>
+
+            <label className="flex items-center gap-2 text-xs text-muted-foreground cursor-pointer">
+              <input
+                type="checkbox"
+                checked={freeForm.whatsappOptIn}
+                onChange={(e) => setFreeForm({ ...freeForm, whatsappOptIn: e.target.checked })}
+                className="h-4 w-4 rounded border-input"
+              />
+              <span>Send WhatsApp order confirmation to patient</span>
+            </label>
+
+            <DialogFooter className="pt-2">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={createComplimentaryMutation.isPending}
+                onClick={() => setShowFreeOrderDialog(false)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                className="bg-emerald-600 hover:bg-emerald-700 text-white"
+                disabled={createComplimentaryMutation.isPending || freeItems.length === 0}
+              >
+                {createComplimentaryMutation.isPending ? "Issuing..." : "Issue Free Medicine (₹0)"}
+              </Button>
+            </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
     </motion.div>

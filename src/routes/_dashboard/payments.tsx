@@ -1,14 +1,16 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { motion } from "framer-motion";
-import { Clock, Eye, IndianRupee, Search, TrendingUp } from "lucide-react";
+import { toast } from "sonner";
+import { Clock, Eye, IndianRupee, RotateCcw, Search, TrendingUp } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { StatusBadge } from "@/components/clinic/StatusBadge";
 import { PaginationControls } from "@/components/clinic/PaginationControls";
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { paymentsApi, type PaymentDto } from "@/services/adminApi";
 import { formatCurrency, formatDate } from "@/lib/format";
 
@@ -17,40 +19,58 @@ export const Route = createFileRoute("/_dashboard/payments")({
 });
 
 function PaymentsPage() {
+  const queryClient = useQueryClient();
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [methodFilter, setMethodFilter] = useState("all");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
   const [selected, setSelected] = useState<PaymentDto | null>(null);
+  const [refundTarget, setRefundTarget] = useState<PaymentDto | null>(null);
+  const [refundReason, setRefundReason] = useState("");
+
   const paymentsQuery = useQuery({
-    queryKey: ["payments", statusFilter, methodFilter, page, pageSize],
+    queryKey: ["payments", statusFilter, methodFilter, search, page, pageSize],
     queryFn: () =>
       paymentsApi.list({
         status: statusFilter === "all" ? undefined : statusFilter,
         payment_method: methodFilter === "all" ? undefined : methodFilter,
+        search: search.trim() || undefined,
         page,
         limit: pageSize,
       }),
     refetchInterval: 15000,
   });
+
+  const refundMutation = useMutation({
+    mutationFn: ({ id, reason }: { id: string; reason?: string }) => paymentsApi.refund(id, reason),
+    onSuccess: () => {
+      toast.success("Payment refunded successfully");
+      setRefundTarget(null);
+      setRefundReason("");
+      setSelected(null);
+      queryClient.invalidateQueries({ queryKey: ["payments"] });
+      queryClient.invalidateQueries({ queryKey: ["appointments"] });
+      queryClient.invalidateQueries({ queryKey: ["orders"] });
+      queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+    },
+    onError: (err: any) => {
+      toast.error(err?.message || "Failed to process refund");
+    },
+  });
+
   const payments = paymentsQuery.data?.data || [];
   const paymentsPagination = paymentsQuery.data?.pagination;
-  const term = search.trim().toLowerCase();
-  const filtered = payments.filter((payment) => {
-    if (!term) return true;
-    const name = (
-      payment.customer_name ||
-      payment.patient?.name ||
-      (payment as any).order?.customer_name ||
-      ""
-    ).toLowerCase();
-    const desc = (payment.description || "").toLowerCase();
-    const method = (payment.payment_method || "").toLowerCase();
-    return name.includes(term) || desc.includes(term) || method.includes(term) || payment._id.toLowerCase().includes(term);
-  });
-  const totalRevenue = payments.filter((payment) => payment.status === "captured").reduce((sum, payment) => sum + payment.amount, 0);
-  const pendingDues = payments.filter((payment) => payment.status === "pending" || payment.status === "created").reduce((sum, payment) => sum + payment.amount, 0);
+  const summary = paymentsQuery.data?.summary;
+  const filtered = payments;
+  const totalRevenue =
+    summary?.totalRevenue !== undefined
+      ? summary.totalRevenue
+      : payments.filter((payment) => payment.status === "captured").reduce((sum, payment) => sum + payment.amount, 0);
+  const pendingDues =
+    summary?.pendingDues !== undefined
+      ? summary.pendingDues
+      : payments.filter((payment) => payment.status === "pending" || payment.status === "created").reduce((sum, payment) => sum + payment.amount, 0);
 
   return (
     <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} className="space-y-6">
@@ -102,7 +122,27 @@ function PaymentsPage() {
                     <td className="px-4 py-3 text-muted-foreground">{formatDate(payment.created_at)}</td>
                     <td className="px-4 py-3"><StatusBadge status={payment.payment_method || "online"} /></td>
                     <td className="px-4 py-3"><StatusBadge status={payment.status} /></td>
-                    <td className="px-4 py-3"><Button size="icon" variant="ghost" className="h-7 w-7" onClick={() => setSelected(payment)}><Eye className="h-3.5 w-3.5" /></Button></td>
+                    <td className="px-4 py-3">
+                      <div className="flex items-center gap-1">
+                        <Button size="icon" variant="ghost" className="h-7 w-7" title="View Details" onClick={() => setSelected(payment)}>
+                          <Eye className="h-3.5 w-3.5" />
+                        </Button>
+                        {payment.status === "captured" && (
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            className="h-7 w-7 text-amber-600 hover:bg-amber-50"
+                            title="Issue Refund"
+                            onClick={() => {
+                              setRefundReason("");
+                              setRefundTarget(payment);
+                            }}
+                          >
+                            <RotateCcw className="h-3.5 w-3.5" />
+                          </Button>
+                        )}
+                      </div>
+                    </td>
                   </tr>
                 ))}
                 {!paymentsQuery.isLoading && filtered.length === 0 && <tr><td colSpan={7} className="px-4 py-12 text-center text-muted-foreground">No payments found</td></tr>}
@@ -126,14 +166,70 @@ function PaymentsPage() {
       <Dialog open={!!selected} onOpenChange={() => setSelected(null)}>
         <DialogContent>
           <DialogHeader><DialogTitle>Transaction Details</DialogTitle><DialogDescription>{selected?._id}</DialogDescription></DialogHeader>
-          {selected && <div className="grid grid-cols-2 gap-4 text-sm">
-            <div><p className="text-muted-foreground">Patient</p><p className="font-medium">{selected.customer_name || selected.patient?.name || "-"}</p></div>
-            <div><p className="text-muted-foreground">Amount</p><p className="text-lg font-bold">{formatCurrency(selected.amount)}</p></div>
-            <div><p className="text-muted-foreground">Date</p><p className="font-medium">{formatDate(selected.created_at)}</p></div>
-            <div><p className="text-muted-foreground">Mode</p><StatusBadge status={selected.payment_method || "online"} /></div>
-            <div><p className="text-muted-foreground">Status</p><StatusBadge status={selected.status} /></div>
-            <div><p className="text-muted-foreground">Description</p><p className="font-medium">{selected.description || "-"}</p></div>
-          </div>}
+          {selected && (
+            <div className="space-y-4">
+              <div className="grid grid-cols-2 gap-4 text-sm">
+                <div><p className="text-muted-foreground">Patient</p><p className="font-medium">{selected.customer_name || selected.patient?.name || (selected as any).order?.customer_name || "-"}</p></div>
+                <div><p className="text-muted-foreground">Amount</p><p className="text-lg font-bold">{formatCurrency(selected.amount)}</p></div>
+                <div><p className="text-muted-foreground">Date</p><p className="font-medium">{formatDate(selected.created_at)}</p></div>
+                <div><p className="text-muted-foreground">Mode</p><StatusBadge status={selected.payment_method || "online"} /></div>
+                <div><p className="text-muted-foreground">Status</p><StatusBadge status={selected.status} /></div>
+                <div><p className="text-muted-foreground">Description</p><p className="font-medium">{selected.description || "-"}</p></div>
+              </div>
+              {selected.status === "captured" && (
+                <DialogFooter>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="text-amber-700 border-amber-300 hover:bg-amber-50"
+                    onClick={() => {
+                      setRefundReason("");
+                      setRefundTarget(selected);
+                    }}
+                  >
+                    <RotateCcw className="mr-1.5 h-3.5 w-3.5" /> Issue Refund
+                  </Button>
+                </DialogFooter>
+              )}
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={!!refundTarget} onOpenChange={(open) => !open && !refundMutation.isPending && setRefundTarget(null)}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle className="text-amber-700 flex items-center gap-2">
+              <RotateCcw className="h-5 w-5" />
+              Confirm Payment Refund
+            </DialogTitle>
+            <DialogDescription>
+              This will mark {formatCurrency(refundTarget?.amount || 0)} as refunded (and trigger Razorpay refund for online gateway payments).
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 text-sm">
+            <div>
+              <label className="text-xs font-semibold text-muted-foreground block mb-1">Refund Reason (Optional)</label>
+              <Textarea
+                rows={2}
+                placeholder="e.g., Appointment cancelled by patient"
+                value={refundReason}
+                onChange={(e) => setRefundReason(e.target.value)}
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" disabled={refundMutation.isPending} onClick={() => setRefundTarget(null)}>
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={refundMutation.isPending}
+              onClick={() => refundTarget && refundMutation.mutate({ id: refundTarget._id, reason: refundReason.trim() || undefined })}
+            >
+              {refundMutation.isPending ? "Refunding..." : "Confirm Refund"}
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
     </motion.div>

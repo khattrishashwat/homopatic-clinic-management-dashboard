@@ -83,7 +83,58 @@ export interface AppointmentDto {
   notes?: string;
   appointmentDate?: string;
   appointmentTime?: string;
+  source?: "website" | "walkin_admin" | "qr_checkin" | string;
+  customerId?: string;
+  visitType?: "new" | "old";
+  isNewPatient?: boolean;
+  visitNumber?: number;
+  opdStatus?: "waiting" | "in_consultation" | "completed";
+  tokenNumber?: number;
+  checkedInAt?: string;
+  isFree?: boolean;
+  freeBenefitType?: "none" | "free_checkup" | "free_medicine" | "free_both";
+  freeReason?: string;
   createdAt?: string;
+}
+
+export interface OpdQueueResponseDto {
+  date: string;
+  queue: AppointmentDto[];
+  counts: {
+    total: number;
+    waiting: number;
+    inConsultation: number;
+    completed: number;
+  };
+}
+
+export interface FollowUpDueDto {
+  patientId: string;
+  clinicPatientId?: string;
+  patientName: string;
+  phone: string;
+  sourceType: "online_plan" | "prescription" | string;
+  planType?: string | null;
+  reason: string;
+  lastVisitDate: string;
+  dueDate: string;
+  dueDateKey: string;
+  daysRemaining: number;
+  status: "overdue" | "today" | "upcoming";
+}
+
+export interface PatientLookupDto {
+  _id: string;
+  patientId: string;
+  name: string;
+  phone: string;
+  email?: string;
+  age?: number;
+  gender?: string;
+  city?: string;
+  totalVisits: number;
+  lastVisitDate?: string | null;
+  lastConcern?: string;
 }
 
 export interface PatientDto {
@@ -348,6 +399,8 @@ export interface OrderDto {
   tracking_number?: string;
   courier_name?: string;
   notes?: string;
+  isComplimentary?: boolean;
+  complimentaryReason?: string;
   created_at?: string;
   updated_at?: string;
 }
@@ -431,6 +484,41 @@ export interface ChatbotQuestionDto {
   updatedAt?: string;
 }
 
+export interface WhatsAppLogDto {
+  _id: string;
+  recipientPhone: string;
+  templateName: string;
+  eventType: string;
+  status: "pending" | "sent" | "delivered" | "read" | "failed" | "skipped";
+  metaStatus?: string;
+  errorCode?: string;
+  errorMessage?: string;
+  retryCount?: number;
+  retryStatus?: string;
+  payload?: {
+    languageCode?: string;
+    parameters?: string[];
+  };
+  sentAt?: string;
+  deliveredAt?: string;
+  readAt?: string;
+  failedAt?: string;
+  createdAt: string;
+}
+
+export interface ContactInquiryDto {
+  _id: string;
+  name: string;
+  phone: string;
+  email?: string;
+  message: string;
+  whatsappOptIn?: boolean;
+  status: "new" | "contacted" | "resolved";
+  adminNotes?: string;
+  resolvedAt?: string | null;
+  createdAt: string;
+}
+
 export interface LoginResult {
   token: string;
   user: AdminUser;
@@ -479,6 +567,44 @@ export interface DashboardStatsDto {
   totalOrders?: number;
   onlineCount?: number;
   offlineCount?: number;
+  newPatientVisits?: number;
+  oldPatientVisits?: number;
+  todaySummary?: {
+    date: string;
+    totalVisits: number;
+    newPatients: number;
+    oldPatients: number;
+  };
+  todayPaymentsBreakdown?: {
+    total: number;
+    cash: number;
+    upi: number;
+    card: number;
+    online: number;
+    offline: number;
+  };
+  revenueSplit?: {
+    consultationRevenue: number;
+    orderRevenue: number;
+  };
+  lowStockProducts?: Array<{
+    _id: string;
+    name: string;
+    sku?: string;
+    stock?: number;
+    price?: number;
+    category?: { name?: string };
+  }>;
+  lowStockCount?: number;
+  outOfStockCount?: number;
+  topHealthConcerns?: Array<{ concern: string; count: number }>;
+  dailyVisitBreakdown?: Array<{
+    date: string;
+    label: string;
+    newPatients: number;
+    oldPatients: number;
+    total: number;
+  }>;
   monthlyTrends?: Array<{ month: string; revenue: number; appointments: number }>;
   serverDate?: string;
   [key: string]: any;
@@ -491,7 +617,15 @@ export const dashboardApi = {
 
 export const appointmentsApi = {
   list: async (params?: ListParams) => unwrapList<AppointmentDto>(await httpClient.get("/admin/appointments", { params })),
+  getOpdQueue: async () => (await httpClient.get<OpdQueueResponseDto>("/admin/appointments/opd-queue")).data,
+  updateOpdStage: async (id: string, opdStatus: "waiting" | "in_consultation" | "completed") =>
+    (await httpClient.patch<AppointmentDto>(`/admin/appointments/${id}/opd-stage`, { opdStatus })).data,
+  getFollowUpsDue: async (daysAhead = 7) =>
+    (await httpClient.get<{ items: FollowUpDueDto[]; summary: { total: number; overdue: number; today: number; upcoming: number } }>("/admin/appointments/followups-due", { params: { daysAhead } })).data,
+  lookupPatient: async (query: string) =>
+    (await httpClient.get<PatientLookupDto[]>("/admin/appointments/patient-lookup", { params: { query }, suppressToast: true })).data || [],
   createWalkin: async (payload: {
+    patientId?: string;
     name: string;
     phone: string;
     age?: number;
@@ -505,12 +639,27 @@ export const appointmentsApi = {
     appointmentDate?: string;
     appointmentTime?: string;
     whatsappOptIn?: boolean;
+    isFree?: boolean;
+    freeBenefitType?: "none" | "free_checkup" | "free_medicine" | "free_both";
+    freeReason?: string;
   }) =>
     (await httpClient.post<{ appointment: AppointmentDto; patient: PatientDto; isNewPatient: boolean }>("/admin/appointments/walkin", payload)).data,
   updateStatus: async (id: string, status: string) =>
     (await httpClient.patch<AppointmentDto>(`/admin/appointments/${id}/status`, { status })).data,
   cancel: async (id: string, reason?: string) =>
     (await httpClient.patch<AppointmentDto>(`/admin/appointments/${id}/cancel`, { reason })).data,
+  reschedule: async (
+    id: string,
+    slotOrPayload:
+      | string
+      | { newSlotId?: string; appointmentDate?: string; appointmentTime?: string; reason?: string },
+    reason?: string,
+  ) => {
+    const body = typeof slotOrPayload === "string" ? { newSlotId: slotOrPayload, reason } : slotOrPayload;
+    return (await httpClient.patch<AppointmentDto>(`/admin/appointments/${id}/reschedule`, body)).data;
+  },
+  setConsultationMode: async (id: string, consultation_type: "online" | "offline") =>
+    (await httpClient.patch<AppointmentDto>(`/admin/appointments/${id}/consultation-mode`, { consultation_type })).data,
   complete: async (id: string) => (await httpClient.patch<AppointmentDto>(`/admin/appointments/${id}/complete`)).data,
   missed: async (id: string) => (await httpClient.patch<AppointmentDto>(`/admin/appointments/${id}/missed`)).data,
   updatePaymentStatus: async (
@@ -521,11 +670,22 @@ export const appointmentsApi = {
       amount?: number;
       paymentNotes?: string;
       confirmAppointment?: boolean;
+      isFree?: boolean;
+      freeBenefitType?: "none" | "free_checkup" | "free_medicine" | "free_both";
+      freeReason?: string;
     },
   ) => (await httpClient.patch<AppointmentDto>(`/admin/appointments/${id}/payment-status`, payload)).data,
   delete: async (id: string) => (await httpClient.delete<{ success: boolean; message: string }>(`/admin/appointments/${id}`)).data,
-  exportExcel: async (params?: { format?: "xlsx" | "csv"; status?: string; startDate?: string; endDate?: string }) =>
+  exportExcel: async (params?: { format?: "xlsx" | "csv"; status?: string; visitType?: string; startDate?: string; endDate?: string }) =>
     (await httpClient.get<{ success: boolean; message: string; data: { downloadUrl: string; filename: string; s3Key: string; count: number } }>("/admin/appointments/export/excel", { params })).data,
+  downloadDailyVisits: async (params?: { format?: "xlsx" | "csv"; startDate?: string; endDate?: string; visitType?: string; status?: string }) => {
+    const ext = params?.format === "csv" ? "csv" : "xlsx";
+    return httpClient.downloadBlob(
+      "/admin/appointments/export/daily-visits",
+      { ...params, format: ext, stream: "true" },
+      `Daily_Patient_Visits_${new Date().toISOString().split("T")[0]}.${ext}`,
+    );
+  },
 };
 
 export const slotsApi = {
@@ -574,8 +734,25 @@ export const medicalRecordsApi = {
   delete: async (id: string) => (await httpClient.delete(`/admin/medical-records/${id}`)).data,
 };
 
+export interface PaymentsSummaryDto {
+  totalRevenue: number;
+  pendingDues: number;
+  refundedAmount: number;
+  totalTransactions: number;
+}
+
 export const paymentsApi = {
-  list: async (params?: ListParams) => unwrapList<PaymentDto>(await httpClient.get("/admin/payments", { params })),
+  list: async (params?: ListParams) => {
+    const res = (await httpClient.get<PaymentDto[]>("/admin/payments", { params })) as ApiResponse<PaymentDto[]> & { summary?: PaymentsSummaryDto };
+    const list = unwrapList<PaymentDto>(res);
+    return {
+      ...list,
+      summary: res?.summary,
+    };
+  },
+  getById: async (id: string) => (await httpClient.get<PaymentDto>(`/admin/payments/${id}`)).data,
+  refund: async (id: string, reason?: string) =>
+    (await httpClient.patch<{ refund: unknown; payment: PaymentDto }>(`/admin/payments/${id}/refund`, { reason })).data,
 };
 
 /**
@@ -720,6 +897,19 @@ export const ordersApi = {
     const payload = res as any;
     return (payload?.data !== undefined ? payload.data : payload) as OrderDto;
   },
+  createComplimentary: async (payload: {
+    patientId?: string;
+    customer_name: string;
+    customer_phone: string;
+    customer_email?: string;
+    items: Array<{ productId: string; quantity: number }>;
+    complimentaryReason?: string;
+    notes?: string;
+    order_status?: "processing" | "shipped" | "delivered";
+    shipping_address?: OrderShippingAddressDto;
+    whatsappOptIn?: boolean;
+  }) =>
+    (await httpClient.post<{ success: boolean; data: OrderDto; message: string }>("/admin/orders/complimentary", payload)).data,
   updateStatus: async (id: string, status: string) => (await httpClient.patch<OrderDto>(`/admin/orders/${id}/status`, { status })).data,
   dispatch: async (id: string, data?: { tracking_number?: string; courier_name?: string; notes?: string }) =>
     (await httpClient.post<{ success: boolean; data: OrderDto; message: string }>(`/admin/orders/${id}/dispatch`, data)).data,
@@ -742,6 +932,18 @@ export const notificationsApi = {
     httpClient.post<{ success: boolean; message: string }>("/admin/notifications", data),
   delete: (id: string) => 
     httpClient.delete<{ message: string }>(`/admin/notifications/${id}`),
+  listWhatsAppLogs: async (params?: ListParams & { eventType?: string }) => {
+    const res = (await httpClient.get<WhatsAppLogDto[]>("/admin/notifications/whatsapp-logs", { params })) as ApiResponse<WhatsAppLogDto[]> & {
+      summary?: { total: number; sent: number; delivered: number; read: number; failed: number; skipped: number; pending: number };
+    };
+    const list = unwrapList<WhatsAppLogDto>(res);
+    return {
+      ...list,
+      summary: res?.summary,
+    };
+  },
+  retryWhatsAppLog: async (id: string) =>
+    (await httpClient.post<{ success: boolean; message?: string; data?: unknown }>(`/admin/notifications/whatsapp-logs/${id}/retry`)).data,
 };
 
 export const blogsApi = {
@@ -769,9 +971,14 @@ export const reviewsApi = {
   create: async (data: Partial<ReviewDto> | Record<string, unknown>) => (await httpClient.post<ReviewDto>("/admin/reviews", data)).data,
   update: async (id: string, data: Partial<ReviewDto> | Record<string, unknown>) => (await httpClient.patch<ReviewDto>(`/admin/reviews/${id}`, data)).data,
   delete: async (id: string) => (await httpClient.delete(`/admin/reviews/${id}`)).data,
+  bulkUploadGoogleReviews: async (reviews: Array<Record<string, unknown>>) =>
+    (await httpClient.post<{ success: boolean; message?: string; insertedCount?: number; imported?: number; skipped?: number }>("/admin/google-reviews/bulk", { reviews })),
 };
 
 export const settingsApi = {
+  getSite: async () => (await httpClient.get<Record<string, unknown>>("/admin/settings")).data,
+  updateSite: async (data: Record<string, unknown> | FormData) =>
+    (await httpClient.patch<Record<string, unknown>>("/admin/settings", data)).data,
   getAppointment: async () => (await httpClient.get<Record<string, unknown>>("/admin/settings/appointment")).data,
   updateAppointment: async (data: Record<string, unknown>) => (await httpClient.patch<Record<string, unknown>>("/admin/settings/appointment", data)).data,
   getPayment: async () => (await httpClient.get<Record<string, unknown>>("/admin/settings/payment")).data,
@@ -827,9 +1034,25 @@ export const mediaApi = {
   upload: async (formData: FormData) =>
     (await httpClient.post<MediaUploadResult>("/admin/media/upload", formData)).data,
   getPresignedUrl: async (key: string, options?: { download?: boolean; filename?: string }) =>
-    (await httpClient.get<{ url: string; key: string; expiresIn: number }>("/admin/media/presigned-url", { params: { key, download: options?.download, filename: options?.filename } })).data,
+    (await httpClient.get<{ url: string; key: string; expiresIn: number }>("/admin/media/presign", { params: { key, download: options?.download, filename: options?.filename } })).data,
   delete: async (key: string) =>
     (await httpClient.delete<{ message: string; key?: string }>("/admin/media", { params: { key } })).data,
+};
+
+export const inquiriesApi = {
+  list: async (params?: ListParams) => {
+    const res = (await httpClient.get<ContactInquiryDto[]>("/admin/contact-inquiries", { params })) as ApiResponse<ContactInquiryDto[]> & {
+      summary?: { total: number; new: number; contacted: number; resolved: number };
+    };
+    const list = unwrapList<ContactInquiryDto>(res);
+    return {
+      ...list,
+      summary: res?.summary,
+    };
+  },
+  update: async (id: string, data: { status?: "new" | "contacted" | "resolved"; adminNotes?: string }) =>
+    (await httpClient.patch<ContactInquiryDto>(`/admin/contact-inquiries/${id}`, data)).data,
+  delete: async (id: string) => (await httpClient.delete<{ message: string }>(`/admin/contact-inquiries/${id}`)).data,
 };
 
 export const excelApi = {
